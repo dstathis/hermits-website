@@ -55,12 +55,59 @@ For production, generate secrets with `openssl rand -hex 32`.
 - **iCal downloads** — add events to your calendar
 - **JSON API** — programmatic access with Bearer token auth
 - **CSRF protection** — double-submit cookie pattern on all browser forms
-- **Rate limiting** — per-IP limits on login, subscribe, and API routes
+- **Rate limiting** — per-IP limits on login, subscribe, and API routes (see [Reverse proxy & trust model](#reverse-proxy--trust-model))
 - **Signed sessions** — HMAC-SHA256 signed session cookies
 - **Caddy reverse proxy** — automatic HTTPS with Let's Encrypt in production
 - **Health check** — `GET /health` endpoint
 - **Graceful shutdown** — drains connections on SIGTERM
 - **Structured logging** — JSON logs via `log/slog`
+
+## Reverse proxy & trust model
+
+The app must be reachable **only** through Caddy. `docker-compose.yml` uses
+`expose:` rather than `ports:` for the app service precisely so that nothing can
+reach it directly.
+
+Rate limiting keys on the client IP from `middleware.ClientIP`, which takes the
+**rightmost** entry of `X-Forwarded-For`. That is the only position a client
+cannot write: Caddy appends the real peer address, so everything to its left is
+client-supplied and trivially spoofable. Trusting the leftmost value would let an
+attacker rotate the header and mint a fresh rate-limit bucket per request,
+bypassing the limiter entirely. As defense in depth, the `Caddyfile` also sets
+`header_up X-Forwarded-For {http.request.remote.host}`, which replaces the header
+so the app only ever sees one entry.
+
+Two ways to break this, both silent:
+
+- **Exposing the app port directly** (`expose:` → `ports:`, or running
+  `go run ./cmd/server` on a public host). Then there is no proxy appending
+  anything, and any client can forge `X-Forwarded-For` freely.
+- **Putting a CDN or second proxy in front of Caddy.** The rightmost entry then
+  becomes that intermediary's address rather than the visitor's, collapsing every
+  visitor into a single shared bucket — a self-inflicted global DoS rather than a
+  bypass. If you do this, `internal/middleware/ratelimit.go` is the one file to
+  change.
+
+Note also that access logs come from chi's logger, which records
+`r.RemoteAddr` — in production that is always Caddy's internal container
+address, so a 429 cannot be attributed to a client from the logs alone. If you
+fix that, use `middleware.ClientIP` in a custom log formatter; do **not** use
+chi's `RealIP` middleware, which trusts `True-Client-IP` and `X-Real-IP`
+(neither set by Caddy, so client-injectable) and otherwise reads the leftmost
+`X-Forwarded-For` entry, reintroducing the bypass.
+
+### Anti-spam
+
+The subscribe form carries a honeypot field (`website`), hidden from humans by
+the `.hp-field` rule in `static/style.css` and dropped server-side when non-empty.
+The form lives in one shared partial, `templates/_subscribe_form.html`, so every
+page that renders it gets the trap; `internal/handlers/templates.go` parses that
+partial into every page template set so it cannot be omitted. Because the CSS is
+the only thing hiding the decoy, a change that stops `static/style.css` being
+served would surface a visible "Website" box whose contents are silently
+discarded. Honeypot trips are logged at `WARN` with the client IP and user agent
+and **no** submitted email, so autofill false positives are detectable without
+recording who tried to subscribe.
 
 ## JSON API
 

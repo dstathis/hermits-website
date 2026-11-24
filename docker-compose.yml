@@ -18,6 +18,11 @@ services:
   app:
     image: dstathis/hermits-website:latest
     restart: unless-stopped
+    # Do NOT change this to `ports:`. The rate limiter trusts the rightmost
+    # X-Forwarded-For entry and assumes Caddy is the only ingress; exposing
+    # 8080 directly lets any client forge that header and mint a fresh
+    # rate-limit bucket per request, silently disabling rate limiting.
+    # See "Reverse proxy & trust model" in the README.
     expose:
       - "8080"
     environment:

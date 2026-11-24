@@ -1,5 +1,11 @@
 {$DOMAIN:localhost} {
-    reverse_proxy app:8080
+    reverse_proxy app:8080 {
+        # Replace (not append) X-Forwarded-For, so the app can never see a
+        # client-supplied prefix. Caddy is the only ingress; the rate limiter
+        # keys on the rightmost entry. See "Reverse proxy & trust model" in
+        # the README before changing this.
+        header_up X-Forwarded-For {http.request.remote.host}
+    }
     encode gzip
 
     header {
