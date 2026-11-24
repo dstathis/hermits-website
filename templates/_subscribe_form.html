@@ -1,0 +1,20 @@
+{{define "subscribe_form"}}
+<section class="subscribe-section" id="subscribe">
+    <h2>Stay in the Loop</h2>
+    <p>Subscribe to get notified about new events.</p>
+    <form action="/subscribe" method="POST" class="subscribe-form">
+        {{.CSRFField}}
+        <input type="text" name="name" placeholder="Name (optional)" class="input">
+        <input type="email" name="email" placeholder="Email address" required class="input">
+        {{/* Honeypot: hidden from humans, but bots fill every field. A non-empty
+             value marks the request as automated and it is silently dropped.
+             The .hp-field rule in style.css is the only thing hiding this. */}}
+        <div class="hp-field" aria-hidden="true">
+            <label for="website">Website</label>
+            <input type="text" name="website" id="website" tabindex="-1" autocomplete="off">
+        </div>
+        <button type="submit" class="btn">Subscribe</button>
+    </form>
+    <div id="subscribe-result"></div>
+</section>
+{{end}}

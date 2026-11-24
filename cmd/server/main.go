@@ -47,13 +47,8 @@ func main() {
 		},
 	}
 
-	layoutFile := filepath.Join("templates", "layout.html")
 	parsePage := func(files ...string) *template.Template {
-		paths := []string{layoutFile}
-		for _, f := range files {
-			paths = append(paths, filepath.Join("templates", f))
-		}
-		t, err := template.New(filepath.Base(layoutFile)).Funcs(funcMap).ParseFiles(paths...)
+		t, err := handlers.ParsePage("templates", funcMap, files...)
 		if err != nil {
 			slog.Error("Failed to parse template", "files", files, "error", err)
 			os.Exit(1)
@@ -61,7 +56,7 @@ func main() {
 		return t
 	}
 
-	homeTmpl := parsePage("home.html", "subscribe_result.html")
+	homeTmpl := parsePage("home.html")
 	eventsTmpl := parsePage("events.html")
 	eventDetailTmpl := parsePage("event_detail.html")
 

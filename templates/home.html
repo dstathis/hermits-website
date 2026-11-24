@@ -65,15 +65,5 @@
 </section>
 {{end}}
 
-<section class="subscribe-section" id="subscribe">
-    <h2>Stay in the Loop</h2>
-    <p>Subscribe to get notified about new events.</p>
-    <form action="/subscribe" method="POST" class="subscribe-form">
-        {{.CSRFField}}
-        <input type="text" name="name" placeholder="Name (optional)" class="input">
-        <input type="email" name="email" placeholder="Email address" required class="input">
-        <button type="submit" class="btn">Subscribe</button>
-    </form>
-    <div id="subscribe-result"></div>
-</section>
+{{template "subscribe_form" .}}
 {{end}}

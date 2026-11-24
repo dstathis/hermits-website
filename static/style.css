@@ -305,6 +305,17 @@ h2 {
     margin-top: 1rem;
 }
 
+/* Honeypot anti-spam field: kept out of the layout and away from assistive
+   tech / keyboard users, but still present in the DOM so bots fill it in.
+   Not display:none — some bots skip those; this stays technically visible. */
+.hp-field {
+    position: absolute;
+    left: -9999px;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+}
+
 /* ---- Buttons ---- */
 .btn {
     display: inline-block;

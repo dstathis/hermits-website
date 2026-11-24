@@ -94,14 +94,11 @@ var testFuncMap = template.FuncMap{
 	},
 }
 
+// parsePage mirrors production template loading by going through the same
+// ParsePage helper, so tests can't pass against a template set that differs
+// from the one the server builds.
 func parsePage(files ...string) *template.Template {
-	dir := templateDir()
-	layoutFile := filepath.Join(dir, "layout.html")
-	paths := []string{layoutFile}
-	for _, f := range files {
-		paths = append(paths, filepath.Join(dir, f))
-	}
-	t, err := template.New(filepath.Base(layoutFile)).Funcs(testFuncMap).ParseFiles(paths...)
+	t, err := ParsePage(templateDir(), testFuncMap, files...)
 	if err != nil {
 		log.Fatalf("Failed to parse template %v: %v", files, err)
 	}

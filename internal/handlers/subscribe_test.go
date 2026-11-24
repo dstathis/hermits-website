@@ -1,9 +1,13 @@
 package handlers
 
 import (
+	"bytes"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -42,6 +46,100 @@ func TestSubscribe_Success(t *testing.T) {
 	// Should redirect
 	if rec.Code != http.StatusSeeOther {
 		t.Errorf("expected 303, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// The row must actually exist. Without this, a handler that never inserted
+	// anything would satisfy both this test and TestSubscribe_Honeypot.
+	subs, err := db.GetAllSubscribers(testDB)
+	if err != nil {
+		t.Fatalf("GetAllSubscribers: %v", err)
+	}
+	if len(subs) != 1 {
+		t.Fatalf("expected exactly 1 subscriber, got %d", len(subs))
+	}
+	if subs[0].Email != "sub@example.com" {
+		t.Errorf("expected email sub@example.com, got %q", subs[0].Email)
+	}
+	if subs[0].Name != "Tester" {
+		t.Errorf("expected name Tester, got %q", subs[0].Name)
+	}
+	if subs[0].Confirmed {
+		t.Error("new subscriber should not be confirmed before double opt-in")
+	}
+	if subs[0].Token == "" {
+		t.Error("subscriber needs a token, or the confirmation link is unusable")
+	}
+}
+
+func TestSubscribe_Honeypot(t *testing.T) {
+	requireDB(t)
+	cleanAll(t)
+	tmpl := parsePage("home.html", "subscribe_result.html")
+	cfg := &config.Config{}
+	mailer := mail.New(cfg)
+
+	h := &SubscribeHandler{DB: testDB, Templates: tmpl, BaseURL: "http://localhost", Mailer: mailer}
+
+	token := getCSRFToken(t)
+
+	form := url.Values{}
+	form.Set("email", "bot@example.com")
+	form.Set("name", "Bot")
+	form.Set("website", "http://spam.example") // honeypot filled → looks like a bot
+	form.Set("csrf_token", token)
+
+	req := httptest.NewRequest(http.MethodPost, "/subscribe", strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.AddCookie(&http.Cookie{Name: "csrf_token", Value: token})
+	rec := httptest.NewRecorder()
+
+	handler := middleware.CSRF("test-secret")(http.HandlerFunc(h.Subscribe))
+	handler.ServeHTTP(rec, req)
+
+	// Response is indistinguishable from a real success...
+	if rec.Code != http.StatusSeeOther {
+		t.Errorf("expected 303, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// ...but no subscriber row was created.
+	subs, err := db.GetAllSubscribers(testDB)
+	if err != nil {
+		t.Fatalf("GetAllSubscribers: %v", err)
+	}
+	if len(subs) != 0 {
+		t.Errorf("expected no subscribers created for honeypot submission, got %d", len(subs))
+	}
+
+	// Positive control: the same request WITHOUT the honeypot filled must be
+	// stored. This is what makes the assertion above load-bearing — otherwise a
+	// handler that inserted nothing at all would pass. The CSRF token is a
+	// signed value, so it can be reused for a second request.
+	form = url.Values{}
+	form.Set("email", "human@example.com")
+	form.Set("name", "Human")
+	form.Set("csrf_token", token)
+
+	req = httptest.NewRequest(http.MethodPost, "/subscribe", strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.AddCookie(&http.Cookie{Name: "csrf_token", Value: token})
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("control request: expected 303, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	subs, err = db.GetAllSubscribers(testDB)
+	if err != nil {
+		t.Fatalf("GetAllSubscribers: %v", err)
+	}
+	if len(subs) != 1 {
+		t.Fatalf("expected exactly 1 subscriber after the control request, got %d", len(subs))
+	}
+	// Proves it was the control that was stored and the honeypot submission
+	// that was dropped, rather than the other way around.
+	if subs[0].Email != "human@example.com" {
+		t.Errorf("expected the non-honeypot submission to be stored, got %q", subs[0].Email)
 	}
 }
 
@@ -221,4 +319,164 @@ func getCSRFToken(t *testing.T) string {
 		t.Fatal("failed to get CSRF token")
 	}
 	return token
+}
+
+// TestSubscribeFormHoneypotOnEveryPage guards the gap that shipped once: the
+// honeypot was live on the home page but absent from the events page, which
+// posts to the same endpoint. Any page rendering a subscribe form must carry it.
+//
+// Asserting on class="hp-field" is the load-bearing part — it is the only thing
+// tying the decoy to the CSS that hides it, so without it someone could rename
+// the class, leave a visible "Website" box that silently eats signups, and stay
+// green.
+func TestSubscribeFormHoneypotOnEveryPage(t *testing.T) {
+	requireDB(t)
+	cleanAll(t)
+
+	cases := []struct {
+		name    string
+		path    string
+		handler http.Handler
+	}{
+		{
+			name:    "home",
+			path:    "/",
+			handler: http.HandlerFunc((&HomeHandler{DB: testDB, Templates: parsePage("home.html")}).ServeHTTP),
+		},
+		{
+			name:    "events",
+			path:    "/events",
+			handler: http.HandlerFunc((&EventsHandler{DB: testDB, Templates: parsePage("events.html")}).List),
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			// CSRF wrapper so the form's {{.CSRFField}} is populated.
+			handler := middleware.CSRF("test-secret")(tc.handler)
+			req := httptest.NewRequest(http.MethodGet, tc.path, nil)
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+
+			if rec.Code != http.StatusOK {
+				t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+			}
+			body := rec.Body.String()
+			for _, want := range []string{`name="website"`, `class="hp-field"`, `tabindex="-1"`} {
+				if !strings.Contains(body, want) {
+					t.Errorf("%s page is missing honeypot marker %s", tc.path, want)
+				}
+			}
+			if strings.Contains(body, "<no value>") {
+				t.Errorf("%s page rendered <no value>; a template key is missing from its data map", tc.path)
+			}
+		})
+	}
+}
+
+// TestHoneypotCSSExists catches the other half of the same failure: the
+// template keeps the decoy but the rule that hides it gets tidied away.
+func TestHoneypotCSSExists(t *testing.T) {
+	css, err := os.ReadFile(filepath.Join("..", "..", "static", "style.css"))
+	if err != nil {
+		t.Fatalf("read style.css: %v", err)
+	}
+	for _, want := range []string{".hp-field", "left: -9999px"} {
+		if !strings.Contains(string(css), want) {
+			t.Errorf("style.css is missing %q; the honeypot field would be visible to real users", want)
+		}
+	}
+}
+
+// TestSubscribe_HoneypotLogsWithoutLeakingEmail pins both halves of the logging
+// decision: a trip must be visible (so autofill false positives are
+// detectable), and it must not record the submitter's identity.
+func TestSubscribe_HoneypotLogsWithoutLeakingEmail(t *testing.T) {
+	requireDB(t)
+	cleanAll(t)
+
+	var buf bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelWarn})))
+	defer slog.SetDefault(prev)
+
+	tmpl := parsePage("home.html")
+	h := &SubscribeHandler{DB: testDB, Templates: tmpl, BaseURL: "http://localhost", Mailer: mail.New(&config.Config{})}
+	token := getCSRFToken(t)
+
+	const (
+		email        = "someone@gmail.com"
+		honeypotJunk = "http://spam.example"
+	)
+
+	form := url.Values{}
+	form.Set("email", email)
+	form.Set("name", "Victim Name")
+	form.Set("website", honeypotJunk)
+	form.Set("csrf_token", token)
+
+	req := httptest.NewRequest(http.MethodPost, "/subscribe", strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("User-Agent", "spambot/1.0")
+	req.RemoteAddr = "203.0.113.7:4321"
+	req.AddCookie(&http.Cookie{Name: "csrf_token", Value: token})
+	rec := httptest.NewRecorder()
+
+	middleware.CSRF("test-secret")(http.HandlerFunc(h.Subscribe)).ServeHTTP(rec, req)
+
+	logged := buf.String()
+	if !strings.Contains(logged, "subscribe honeypot triggered") {
+		t.Errorf("honeypot trip was not logged; a false positive would be invisible. got: %s", logged)
+	}
+	if !strings.Contains(logged, "203.0.113.7") {
+		t.Errorf("expected the client IP in the log line, got: %s", logged)
+	}
+	if !strings.Contains(logged, "spambot/1.0") {
+		t.Errorf("expected the user agent in the log line, got: %s", logged)
+	}
+	// The valuable half: these stop a later "log the whole form for debugging"
+	// from quietly becoming a privacy regression.
+	if strings.Contains(logged, email) {
+		t.Errorf("log leaked the submitted email address: %s", logged)
+	}
+	if strings.Contains(logged, "Victim Name") {
+		t.Errorf("log leaked the submitted name: %s", logged)
+	}
+	if strings.Contains(logged, honeypotJunk) {
+		t.Errorf("log leaked the attacker-controlled honeypot value: %s", logged)
+	}
+}
+
+// TestSubscribe_EmptyHoneypotIsNormal confirms the TrimSpace guard doesn't
+// reject real browsers, which always post the decoy field as an empty value.
+func TestSubscribe_EmptyHoneypotIsNormal(t *testing.T) {
+	requireDB(t)
+	cleanAll(t)
+
+	tmpl := parsePage("home.html")
+	h := &SubscribeHandler{DB: testDB, Templates: tmpl, BaseURL: "http://localhost", Mailer: mail.New(&config.Config{})}
+	token := getCSRFToken(t)
+
+	form := url.Values{}
+	form.Set("email", "browser@example.com")
+	form.Set("website", "   ") // whitespace only, as a stray autofill might send
+	form.Set("csrf_token", token)
+
+	req := httptest.NewRequest(http.MethodPost, "/subscribe", strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.AddCookie(&http.Cookie{Name: "csrf_token", Value: token})
+	rec := httptest.NewRecorder()
+
+	middleware.CSRF("test-secret")(http.HandlerFunc(h.Subscribe)).ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("expected 303, got %d", rec.Code)
+	}
+	subs, err := db.GetAllSubscribers(testDB)
+	if err != nil {
+		t.Fatalf("GetAllSubscribers: %v", err)
+	}
+	if len(subs) != 1 {
+		t.Fatalf("an empty honeypot field must be treated as a normal signup, got %d subscribers", len(subs))
+	}
 }

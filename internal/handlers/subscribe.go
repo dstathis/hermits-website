@@ -11,6 +11,7 @@ import (
 
 	"github.com/derangedhermits/website/internal/db"
 	"github.com/derangedhermits/website/internal/mail"
+	"github.com/derangedhermits/website/internal/middleware"
 )
 
 var emailRegex = regexp.MustCompile(`^[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}$`)
@@ -25,6 +26,24 @@ type SubscribeHandler struct {
 func (h *SubscribeHandler) Subscribe(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	// Honeypot: this field is hidden from real users via CSS, so a human never
+	// fills it. Bots fill every field they find. If it's non-empty, silently
+	// pretend the subscription succeeded — no row created, no email sent — so
+	// the bot gets the same response as a real user and can't detect the trap.
+	if strings.TrimSpace(r.FormValue("website")) != "" {
+		// Logged so a false positive is detectable: "website" is a name a
+		// password manager or browser autofill may plausibly fill for a real
+		// person, and such a user sees a success they never got. Deliberately
+		// no email, name, or honeypot value — the submission is being discarded,
+		// and the first two would be an unconsented record of a real person.
+		slog.Warn("subscribe honeypot triggered",
+			"ip", middleware.ClientIP(r),
+			"user_agent", r.UserAgent(),
+		)
+		h.respondSuccess(w, r, false)
 		return
 	}
 
@@ -63,9 +82,16 @@ func (h *SubscribeHandler) Subscribe(w http.ResponseWriter, r *http.Request) {
 		}()
 	}
 
+	h.respondSuccess(w, r, sub == nil)
+}
+
+// respondSuccess renders the "check your inbox" outcome. alreadyExists selects
+// the "you're already subscribed" variant. It is deliberately identical for
+// real signups and honeypot-tripped bots so the two are indistinguishable.
+func (h *SubscribeHandler) respondSuccess(w http.ResponseWriter, r *http.Request, alreadyExists bool) {
 	data := map[string]interface{}{
 		"Success":       true,
-		"AlreadyExists": sub == nil,
+		"AlreadyExists": alreadyExists,
 	}
 
 	// If this is an HTMX or fetch request, return just the result fragment
