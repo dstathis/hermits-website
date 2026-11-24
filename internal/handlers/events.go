@@ -36,6 +36,10 @@ func (h *EventsHandler) List(w http.ResponseWriter, r *http.Request) {
 		"Upcoming":  upcoming,
 		"Past":      past,
 		"CSRFField": middleware.CSRFTemplateField(r),
+		// Set by the redirect after a successful POST /subscribe; drives the
+		// "check your inbox" flash in the shared subscribe form partial.
+		"Success":           r.URL.Query().Get("subscribed") == "1",
+		"SubscribeReturnTo": "/events",
 	}
 
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")

@@ -388,6 +388,91 @@ func TestHoneypotCSSExists(t *testing.T) {
 	}
 }
 
+func TestSubscribe_RedirectTarget(t *testing.T) {
+	requireDB(t)
+
+	cases := []struct {
+		name     string
+		returnTo string
+		want     string
+	}{
+		{"no return_to", "", "/?subscribed=1"},
+		{"home", "/", "/?subscribed=1"},
+		{"events keeps you on events", "/events", "/events?subscribed=1"},
+		{"absolute URL is not an open redirect", "https://evil.example", "/?subscribed=1"},
+		{"scheme-relative URL is not an open redirect", "//evil.example", "/?subscribed=1"},
+		{"arbitrary path is ignored", "/admin", "/?subscribed=1"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cleanAll(t)
+			tmpl := parsePage("home.html")
+			h := &SubscribeHandler{DB: testDB, Templates: tmpl, BaseURL: "http://localhost", Mailer: mail.New(&config.Config{})}
+			token := getCSRFToken(t)
+
+			form := url.Values{}
+			form.Set("email", "redirect@example.com")
+			form.Set("csrf_token", token)
+			if tc.returnTo != "" {
+				form.Set("return_to", tc.returnTo)
+			}
+
+			req := httptest.NewRequest(http.MethodPost, "/subscribe", strings.NewReader(form.Encode()))
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			req.AddCookie(&http.Cookie{Name: "csrf_token", Value: token})
+			rec := httptest.NewRecorder()
+
+			middleware.CSRF("test-secret")(http.HandlerFunc(h.Subscribe)).ServeHTTP(rec, req)
+
+			if rec.Code != http.StatusSeeOther {
+				t.Fatalf("expected 303, got %d: %s", rec.Code, rec.Body.String())
+			}
+			if got := rec.Header().Get("Location"); got != tc.want {
+				t.Errorf("return_to=%q: expected Location %q, got %q", tc.returnTo, tc.want, got)
+			}
+		})
+	}
+}
+
+// TestSubscribe_SuccessFlash covers the round trip: the redirect's query param
+// has to actually render something, or a successful signup gives no feedback.
+func TestSubscribe_SuccessFlash(t *testing.T) {
+	requireDB(t)
+	cleanAll(t)
+
+	const flash = "Check your inbox"
+
+	cases := []struct {
+		name    string
+		path    string
+		handler http.Handler
+	}{
+		{"home", "/", http.HandlerFunc((&HomeHandler{DB: testDB, Templates: parsePage("home.html")}).ServeHTTP)},
+		{"events", "/events", http.HandlerFunc((&EventsHandler{DB: testDB, Templates: parsePage("events.html")}).List)},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			handler := middleware.CSRF("test-secret")(tc.handler)
+
+			req := httptest.NewRequest(http.MethodGet, tc.path+"?subscribed=1", nil)
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			if !strings.Contains(rec.Body.String(), flash) {
+				t.Errorf("%s?subscribed=1 should show %q", tc.path, flash)
+			}
+
+			req = httptest.NewRequest(http.MethodGet, tc.path, nil)
+			rec = httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			if strings.Contains(rec.Body.String(), flash) {
+				t.Errorf("%s without the query param must not show %q", tc.path, flash)
+			}
+		})
+	}
+}
+
 // TestSubscribe_HoneypotLogsWithoutLeakingEmail pins both halves of the logging
 // decision: a trip must be visible (so autofill false positives are
 // detectable), and it must not record the submitter's identity.

@@ -2,8 +2,13 @@
 <section class="subscribe-section" id="subscribe">
     <h2>Stay in the Loop</h2>
     <p>Subscribe to get notified about new events.</p>
+    {{template "subscribe_result" .}}
     <form action="/subscribe" method="POST" class="subscribe-form">
         {{.CSRFField}}
+        {{/* Where to send the browser after a successful POST, so subscribing
+             from a page leaves you on that page. Validated against an allowlist
+             server-side — see subscribeRedirectTarget. */}}
+        <input type="hidden" name="return_to" value="{{.SubscribeReturnTo}}">
         <input type="text" name="name" placeholder="Name (optional)" class="input">
         <input type="email" name="email" placeholder="Email address" required class="input">
         {{/* Honeypot: hidden from humans, but bots fill every field. A non-empty

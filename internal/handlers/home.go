@@ -29,6 +29,10 @@ func (h *HomeHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	data := map[string]interface{}{
 		"NextEvent": next,
 		"CSRFField": middleware.CSRFTemplateField(r),
+		// Set by the redirect after a successful POST /subscribe; drives the
+		// "check your inbox" flash in the shared subscribe form partial.
+		"Success":           r.URL.Query().Get("subscribed") == "1",
+		"SubscribeReturnTo": "/",
 	}
 
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")

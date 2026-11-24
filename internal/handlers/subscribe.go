@@ -94,15 +94,36 @@ func (h *SubscribeHandler) respondSuccess(w http.ResponseWriter, r *http.Request
 		"AlreadyExists": alreadyExists,
 	}
 
-	// If this is an HTMX or fetch request, return just the result fragment
+	// If this is an HTMX or fetch request, return just the result fragment.
+	// Note the template name is "subscribe_result", not the file name: the file
+	// wraps its markup in {{define "subscribe_result"}}, so executing
+	// "subscribe_result.html" renders the (empty) text outside that block.
 	if r.Header.Get("HX-Request") == "true" {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		h.Templates.ExecuteTemplate(w, "subscribe_result.html", data)
+		if err := h.Templates.ExecuteTemplate(w, "subscribe_result", data); err != nil {
+			slog.Error("Failed to render subscribe result fragment", "error", err)
+		}
 		return
 	}
 
-	// Otherwise redirect back with a query param
-	http.Redirect(w, r, "/?subscribed=1", http.StatusSeeOther)
+	// Otherwise redirect back to the page that was submitted from, with a query
+	// param the page handlers turn into a success flash.
+	http.Redirect(w, r, subscribeRedirectTarget(r), http.StatusSeeOther)
+}
+
+// subscribeReturnPaths is the allowlist of pages that render the subscribe
+// form. Anything else is ignored rather than redirected to, so the form's
+// return_to field can't be turned into an open redirect.
+var subscribeReturnPaths = map[string]bool{
+	"/":       true,
+	"/events": true,
+}
+
+func subscribeRedirectTarget(r *http.Request) string {
+	if p := r.FormValue("return_to"); subscribeReturnPaths[p] {
+		return p + "?subscribed=1"
+	}
+	return "/?subscribed=1"
 }
 
 func (h *SubscribeHandler) Confirm(w http.ResponseWriter, r *http.Request) {
@@ -114,7 +135,13 @@ func (h *SubscribeHandler) Confirm(w http.ResponseWriter, r *http.Request) {
 
 	err := db.ConfirmSubscriber(h.DB, token)
 
-	data := map[string]interface{}{}
+	// CSRFField and SubscribeReturnTo are read by the shared subscribe form
+	// partial, which this page renders too; without them it emits "<no value>"
+	// and its form has no CSRF token.
+	data := map[string]interface{}{
+		"CSRFField":         middleware.CSRFTemplateField(r),
+		"SubscribeReturnTo": "/",
+	}
 	if err != nil {
 		data["ConfirmError"] = true
 	} else {
@@ -139,7 +166,9 @@ func (h *SubscribeHandler) Unsubscribe(w http.ResponseWriter, r *http.Request) {
 	}
 
 	data := map[string]interface{}{
-		"Unsubscribed": true,
+		"Unsubscribed":      true,
+		"CSRFField":         middleware.CSRFTemplateField(r),
+		"SubscribeReturnTo": "/",
 	}
 
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
