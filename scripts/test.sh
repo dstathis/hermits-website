@@ -8,6 +8,11 @@ cd "$(dirname "$0")/.."
 
 DC="docker compose -p hermits-test -f docker-compose.test.yml"
 
+# set -e aborts this script the moment `go test` fails, so tear the database
+# down from an EXIT trap. Otherwise a failing run leaves the container holding
+# port 5433 and the next run tests against dirty state.
+trap '$DC down' EXIT
+
 echo "==> Starting test database..."
 $DC up -d db
 
@@ -23,9 +28,3 @@ export TEST_DATABASE_URL="postgres://hermits_test:hermits_test@localhost:5433/he
 
 echo "==> Running tests..."
 go test -v -count=1 -p 1 ./...
-TEST_EXIT=$?
-
-echo "==> Stopping test database..."
-$DC down
-
-exit $TEST_EXIT

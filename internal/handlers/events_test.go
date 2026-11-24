@@ -14,6 +14,7 @@ import (
 )
 
 func TestEventsList(t *testing.T) {
+	requireDB(t)
 	cleanAll(t)
 	tmpl := parsePage("events.html")
 
@@ -35,6 +36,7 @@ func TestEventsList(t *testing.T) {
 }
 
 func TestEventsICal(t *testing.T) {
+	requireDB(t)
 	cleanAll(t)
 
 	e := &db.Event{
@@ -71,6 +73,7 @@ func TestEventsICal(t *testing.T) {
 }
 
 func TestEventsICal_NotFound(t *testing.T) {
+	requireDB(t)
 	h := &EventsHandler{DB: testDB}
 
 	r := chi.NewRouter()
@@ -86,6 +89,7 @@ func TestEventsICal_NotFound(t *testing.T) {
 }
 
 func TestEventDetail(t *testing.T) {
+	requireDB(t)
 	cleanAll(t)
 	tmpl := parsePage("event_detail.html")
 
@@ -131,6 +135,7 @@ func TestEventDetail(t *testing.T) {
 }
 
 func TestEventDetail_NotFound(t *testing.T) {
+	requireDB(t)
 	tmpl := parsePage("event_detail.html")
 	h := &EventsHandler{DB: testDB, DetailTemplate: tmpl}
 
@@ -147,6 +152,7 @@ func TestEventDetail_NotFound(t *testing.T) {
 }
 
 func TestEventDetailSetsPageTitle(t *testing.T) {
+	requireDB(t)
 	cleanAll(t)
 	tmpl := parsePage("event_detail.html")
 
@@ -177,6 +183,7 @@ func TestEventDetailSetsPageTitle(t *testing.T) {
 }
 
 func TestEventsListLinksToDetail(t *testing.T) {
+	requireDB(t)
 	cleanAll(t)
 	tmpl := parsePage("events.html")
 
@@ -205,6 +212,7 @@ func TestEventsListLinksToDetail(t *testing.T) {
 }
 
 func TestEventTimeDisplayedInAthens(t *testing.T) {
+	requireDB(t)
 	cleanAll(t)
 	tmpl := parsePage("events.html")
 
@@ -242,6 +250,7 @@ func TestEventTimeDisplayedInAthens(t *testing.T) {
 }
 
 func TestHomeEventTimeDisplayedInAthens(t *testing.T) {
+	requireDB(t)
 	cleanAll(t)
 	tmpl := parsePage("home.html", "subscribe_result.html")
 

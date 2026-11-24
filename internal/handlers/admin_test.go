@@ -42,6 +42,7 @@ func newAdminHandler() *AdminHandler {
 }
 
 func TestAdminLoginPage(t *testing.T) {
+	requireDB(t)
 	h := newAdminHandler()
 	handler := middleware.CSRF("test-secret")(http.HandlerFunc(h.LoginPage))
 
@@ -55,6 +56,7 @@ func TestAdminLoginPage(t *testing.T) {
 }
 
 func TestAdminLogin_Success(t *testing.T) {
+	requireDB(t)
 	cleanAll(t)
 	h := newAdminHandler()
 
@@ -91,6 +93,7 @@ func TestAdminLogin_Success(t *testing.T) {
 }
 
 func TestAdminLogin_WrongPassword(t *testing.T) {
+	requireDB(t)
 	cleanAll(t)
 	h := newAdminHandler()
 
@@ -116,6 +119,7 @@ func TestAdminLogin_WrongPassword(t *testing.T) {
 }
 
 func TestAdminDashboard(t *testing.T) {
+	requireDB(t)
 	cleanAll(t)
 	h := newAdminHandler()
 
@@ -136,6 +140,7 @@ func TestAdminDashboard(t *testing.T) {
 }
 
 func TestAdminCreateEvent(t *testing.T) {
+	requireDB(t)
 	cleanAll(t)
 	h := newAdminHandler()
 	token := getCSRFToken(t)
@@ -174,6 +179,7 @@ func TestAdminCreateEvent(t *testing.T) {
 }
 
 func TestAdminCreateEvent_MissingTitle(t *testing.T) {
+	requireDB(t)
 	h := newAdminHandler()
 	token := getCSRFToken(t)
 
@@ -196,6 +202,7 @@ func TestAdminCreateEvent_MissingTitle(t *testing.T) {
 }
 
 func TestAdminDeleteEvent(t *testing.T) {
+	requireDB(t)
 	cleanAll(t)
 	h := newAdminHandler()
 	token := getCSRFToken(t)
@@ -227,6 +234,7 @@ func TestAdminDeleteEvent(t *testing.T) {
 }
 
 func TestAdminDeleteUser_SelfOnly(t *testing.T) {
+	requireDB(t)
 	cleanAll(t)
 	h := newAdminHandler()
 	token := getCSRFToken(t)
@@ -264,6 +272,7 @@ func TestAdminDeleteUser_SelfOnly(t *testing.T) {
 }
 
 func TestAdminAcceptInvite(t *testing.T) {
+	requireDB(t)
 	cleanAll(t)
 	h := newAdminHandler()
 
@@ -306,6 +315,7 @@ func TestAdminAcceptInvite(t *testing.T) {
 }
 
 func TestAdminAcceptInvite_PasswordTooShort(t *testing.T) {
+	requireDB(t)
 	cleanAll(t)
 	h := newAdminHandler()
 
@@ -332,6 +342,7 @@ func TestAdminAcceptInvite_PasswordTooShort(t *testing.T) {
 }
 
 func TestAdminAcceptInvite_PasswordMismatch(t *testing.T) {
+	requireDB(t)
 	cleanAll(t)
 	h := newAdminHandler()
 
@@ -357,6 +368,7 @@ func TestAdminAcceptInvite_PasswordMismatch(t *testing.T) {
 }
 
 func TestAdminChangePassword(t *testing.T) {
+	requireDB(t)
 	cleanAll(t)
 	h := newAdminHandler()
 
@@ -392,6 +404,7 @@ func TestAdminChangePassword(t *testing.T) {
 }
 
 func TestAdminNewEventForm_Copy(t *testing.T) {
+	requireDB(t)
 	cleanAll(t)
 	h := newAdminHandler()
 
@@ -447,6 +460,7 @@ func TestAdminNewEventForm_Copy(t *testing.T) {
 }
 
 func TestAdminNewEventForm_CopyInvalidID(t *testing.T) {
+	requireDB(t)
 	h := newAdminHandler()
 
 	handler := middleware.CSRF("test-secret")(http.HandlerFunc(h.NewEventForm))
@@ -466,6 +480,7 @@ func TestAdminNewEventForm_CopyInvalidID(t *testing.T) {
 }
 
 func TestAdminDashboardHasCopyButton(t *testing.T) {
+	requireDB(t)
 	cleanAll(t)
 	h := newAdminHandler()
 

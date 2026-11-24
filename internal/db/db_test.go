@@ -13,34 +13,47 @@ import (
 
 var testDB *sql.DB
 
+// TestMain connects to the test database when TEST_DATABASE_URL is set. When it
+// is not, testDB is left nil and m.Run() still executes, so each DB-backed test
+// reports an explicit SKIP via requireDB. Exiting early here instead would make
+// the package print "ok" having run zero tests, which hides whether a test has
+// ever actually executed.
 func TestMain(m *testing.M) {
-	dbURL := os.Getenv("TEST_DATABASE_URL")
-	if dbURL == "" {
-		fmt.Println("TEST_DATABASE_URL not set, skipping db tests")
-		os.Exit(0)
-	}
-
-	var err error
-	testDB, err = sql.Open("postgres", dbURL)
-	if err != nil {
-		log.Fatalf("Failed to open test database: %v", err)
-	}
-
-	// Wait for DB to be ready
-	for i := 0; i < 30; i++ {
-		if err := testDB.Ping(); err == nil {
-			break
+	if dbURL := os.Getenv("TEST_DATABASE_URL"); dbURL != "" {
+		var err error
+		testDB, err = sql.Open("postgres", dbURL)
+		if err != nil {
+			log.Fatalf("Failed to open test database: %v", err)
 		}
-		time.Sleep(500 * time.Millisecond)
-	}
 
-	if err := testDB.Ping(); err != nil {
-		log.Fatalf("Failed to connect to test database: %v", err)
+		// Wait for DB to be ready
+		for i := 0; i < 30; i++ {
+			if err := testDB.Ping(); err == nil {
+				break
+			}
+			time.Sleep(500 * time.Millisecond)
+		}
+
+		if err := testDB.Ping(); err != nil {
+			log.Fatalf("Failed to connect to test database: %v", err)
+		}
+	} else {
+		fmt.Println("TEST_DATABASE_URL not set; database-backed tests will be skipped (run `make test`)")
 	}
 
 	code := m.Run()
-	testDB.Close()
+	if testDB != nil {
+		testDB.Close()
+	}
 	os.Exit(code)
+}
+
+// requireDB skips a test that needs PostgreSQL when no test database is configured.
+func requireDB(t *testing.T) {
+	t.Helper()
+	if testDB == nil {
+		t.Skip("TEST_DATABASE_URL not set; run `make test`")
+	}
 }
 
 func cleanTable(t *testing.T, table string) {
@@ -54,6 +67,7 @@ func cleanTable(t *testing.T, table string) {
 // --- Events ---
 
 func TestCreateAndGetEvent(t *testing.T) {
+	requireDB(t)
 	cleanTable(t, "sessions")
 	cleanTable(t, "admin_users")
 	cleanTable(t, "subscribers")
@@ -92,6 +106,7 @@ func TestCreateAndGetEvent(t *testing.T) {
 }
 
 func TestGetEventByID_NotFound(t *testing.T) {
+	requireDB(t)
 	got, err := GetEventByID(testDB, "00000000-0000-0000-0000-000000000000")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -102,6 +117,7 @@ func TestGetEventByID_NotFound(t *testing.T) {
 }
 
 func TestUpdateEvent(t *testing.T) {
+	requireDB(t)
 	cleanTable(t, "events")
 
 	e := &Event{
@@ -125,6 +141,7 @@ func TestUpdateEvent(t *testing.T) {
 }
 
 func TestDeleteEvent(t *testing.T) {
+	requireDB(t)
 	cleanTable(t, "events")
 
 	e := &Event{Title: "To Delete", Format: "Legacy", Date: time.Now().Add(24 * time.Hour)}
@@ -143,6 +160,7 @@ func TestDeleteEvent(t *testing.T) {
 }
 
 func TestGetUpcomingAndPastEvents(t *testing.T) {
+	requireDB(t)
 	cleanTable(t, "events")
 
 	future := &Event{Title: "Future", Format: "Legacy", Date: time.Now().Add(48 * time.Hour)}
@@ -168,6 +186,7 @@ func TestGetUpcomingAndPastEvents(t *testing.T) {
 }
 
 func TestGetNextEvent(t *testing.T) {
+	requireDB(t)
 	cleanTable(t, "events")
 
 	e1 := &Event{Title: "Later", Format: "Legacy", Date: time.Now().Add(72 * time.Hour)}
@@ -188,6 +207,7 @@ func TestGetNextEvent(t *testing.T) {
 }
 
 func TestGetNextEvent_None(t *testing.T) {
+	requireDB(t)
 	cleanTable(t, "events")
 
 	next, err := GetNextEvent(testDB)
@@ -200,6 +220,7 @@ func TestGetNextEvent_None(t *testing.T) {
 }
 
 func TestGetAllEvents(t *testing.T) {
+	requireDB(t)
 	cleanTable(t, "events")
 
 	CreateEvent(testDB, &Event{Title: "A", Format: "Legacy", Date: time.Now().Add(24 * time.Hour)})
@@ -217,6 +238,7 @@ func TestGetAllEvents(t *testing.T) {
 // --- Subscribers ---
 
 func TestCreateSubscriber(t *testing.T) {
+	requireDB(t)
 	cleanTable(t, "subscribers")
 
 	sub, err := CreateSubscriber(testDB, "test@example.com", "Test User")
@@ -238,6 +260,7 @@ func TestCreateSubscriber(t *testing.T) {
 }
 
 func TestCreateSubscriber_Duplicate(t *testing.T) {
+	requireDB(t)
 	cleanTable(t, "subscribers")
 
 	CreateSubscriber(testDB, "dupe@example.com", "First")
@@ -251,6 +274,7 @@ func TestCreateSubscriber_Duplicate(t *testing.T) {
 }
 
 func TestConfirmSubscriber(t *testing.T) {
+	requireDB(t)
 	cleanTable(t, "subscribers")
 
 	sub, _ := CreateSubscriber(testDB, "confirm@example.com", "")
@@ -265,6 +289,7 @@ func TestConfirmSubscriber(t *testing.T) {
 }
 
 func TestUnsubscribeByToken(t *testing.T) {
+	requireDB(t)
 	cleanTable(t, "subscribers")
 
 	sub, _ := CreateSubscriber(testDB, "unsub@example.com", "")
@@ -284,12 +309,14 @@ func TestUnsubscribeByToken(t *testing.T) {
 }
 
 func TestUnsubscribeByToken_InvalidToken(t *testing.T) {
+	requireDB(t)
 	if err := UnsubscribeByToken(testDB, "nonexistent-token"); err == nil {
 		t.Error("expected error for invalid token")
 	}
 }
 
 func TestGetConfirmedSubscriberEmails(t *testing.T) {
+	requireDB(t)
 	cleanTable(t, "subscribers")
 
 	sub1, _ := CreateSubscriber(testDB, "a@example.com", "A")
@@ -309,6 +336,7 @@ func TestGetConfirmedSubscriberEmails(t *testing.T) {
 }
 
 func TestGetAllSubscribers(t *testing.T) {
+	requireDB(t)
 	cleanTable(t, "subscribers")
 
 	CreateSubscriber(testDB, "x@example.com", "X")
@@ -324,6 +352,7 @@ func TestGetAllSubscribers(t *testing.T) {
 }
 
 func TestDeleteSubscriber(t *testing.T) {
+	requireDB(t)
 	cleanTable(t, "subscribers")
 
 	sub, _ := CreateSubscriber(testDB, "delete@example.com", "")
@@ -340,6 +369,7 @@ func TestDeleteSubscriber(t *testing.T) {
 // --- Admin Users ---
 
 func TestCreateAdminUser(t *testing.T) {
+	requireDB(t)
 	cleanTable(t, "sessions")
 	cleanTable(t, "admin_users")
 
@@ -354,6 +384,7 @@ func TestCreateAdminUser(t *testing.T) {
 }
 
 func TestAuthenticate(t *testing.T) {
+	requireDB(t)
 	cleanTable(t, "sessions")
 	cleanTable(t, "admin_users")
 
@@ -372,6 +403,7 @@ func TestAuthenticate(t *testing.T) {
 }
 
 func TestAuthenticate_WrongPassword(t *testing.T) {
+	requireDB(t)
 	cleanTable(t, "sessions")
 	cleanTable(t, "admin_users")
 
@@ -387,6 +419,7 @@ func TestAuthenticate_WrongPassword(t *testing.T) {
 }
 
 func TestAuthenticate_NonExistent(t *testing.T) {
+	requireDB(t)
 	user, err := Authenticate(testDB, "nonexistent", "pass")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -397,6 +430,7 @@ func TestAuthenticate_NonExistent(t *testing.T) {
 }
 
 func TestInviteAndAccept(t *testing.T) {
+	requireDB(t)
 	cleanTable(t, "sessions")
 	cleanTable(t, "admin_users")
 
@@ -442,6 +476,7 @@ func TestInviteAndAccept(t *testing.T) {
 }
 
 func TestChangePassword(t *testing.T) {
+	requireDB(t)
 	cleanTable(t, "sessions")
 	cleanTable(t, "admin_users")
 
@@ -466,6 +501,7 @@ func TestChangePassword(t *testing.T) {
 }
 
 func TestChangePassword_WrongCurrent(t *testing.T) {
+	requireDB(t)
 	cleanTable(t, "sessions")
 	cleanTable(t, "admin_users")
 
@@ -480,6 +516,7 @@ func TestChangePassword_WrongCurrent(t *testing.T) {
 // --- Sessions ---
 
 func TestCreateAndGetSession(t *testing.T) {
+	requireDB(t)
 	cleanTable(t, "sessions")
 	cleanTable(t, "admin_users")
 
@@ -507,6 +544,7 @@ func TestCreateAndGetSession(t *testing.T) {
 }
 
 func TestDeleteSession(t *testing.T) {
+	requireDB(t)
 	cleanTable(t, "sessions")
 	cleanTable(t, "admin_users")
 
@@ -525,6 +563,7 @@ func TestDeleteSession(t *testing.T) {
 }
 
 func TestGetSession_NonExistent(t *testing.T) {
+	requireDB(t)
 	got, err := GetSession(testDB, "00000000-0000-0000-0000-000000000000")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -535,6 +574,7 @@ func TestGetSession_NonExistent(t *testing.T) {
 }
 
 func TestGetAllAdminUsers(t *testing.T) {
+	requireDB(t)
 	cleanTable(t, "sessions")
 	cleanTable(t, "admin_users")
 
@@ -551,6 +591,7 @@ func TestGetAllAdminUsers(t *testing.T) {
 }
 
 func TestDeleteAdminUser(t *testing.T) {
+	requireDB(t)
 	cleanTable(t, "sessions")
 	cleanTable(t, "admin_users")
 
@@ -568,6 +609,7 @@ func TestDeleteAdminUser(t *testing.T) {
 }
 
 func TestDeleteAdminUser_CascadesSessions(t *testing.T) {
+	requireDB(t)
 	cleanTable(t, "sessions")
 	cleanTable(t, "admin_users")
 

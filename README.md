@@ -101,6 +101,12 @@ This starts a temporary PostgreSQL container on port 5433, runs the full test su
 make test-unit
 ```
 
+This compiles every test file and runs everything that does not need PostgreSQL.
+Database-backed tests report as explicit `SKIP` rather than silently passing — if
+`TEST_DATABASE_URL` is unset, `go test` would otherwise print `ok` for
+`internal/handlers` and `internal/db` having run **zero** tests, which hides
+whether a test has ever actually executed. `make test` is the real gate.
+
 ### Run with an existing database
 
 ```bash
@@ -110,7 +116,7 @@ go test -v -count=1 -p 1 ./...
 docker compose -f docker-compose.test.yml down
 ```
 
-Tests also run automatically on pull requests via GitHub Actions.
+Tests also run automatically on pull requests and on pushes to `main` via GitHub Actions.
 
 ## Makefile
 

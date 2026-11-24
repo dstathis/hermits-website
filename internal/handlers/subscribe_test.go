@@ -15,6 +15,7 @@ import (
 )
 
 func TestSubscribe_Success(t *testing.T) {
+	requireDB(t)
 	cleanAll(t)
 	tmpl := parsePage("home.html", "subscribe_result.html")
 	cfg := &config.Config{}
@@ -45,6 +46,7 @@ func TestSubscribe_Success(t *testing.T) {
 }
 
 func TestSubscribe_MissingEmail(t *testing.T) {
+	requireDB(t)
 	cleanAll(t)
 	tmpl := parsePage("home.html", "subscribe_result.html")
 	cfg := &config.Config{}
@@ -72,6 +74,7 @@ func TestSubscribe_MissingEmail(t *testing.T) {
 }
 
 func TestSubscribe_InvalidEmail(t *testing.T) {
+	requireDB(t)
 	cleanAll(t)
 	tmpl := parsePage("home.html", "subscribe_result.html")
 	cfg := &config.Config{}
@@ -99,6 +102,7 @@ func TestSubscribe_InvalidEmail(t *testing.T) {
 }
 
 func TestConfirm(t *testing.T) {
+	requireDB(t)
 	cleanAll(t)
 	tmpl := parsePage("home.html", "subscribe_result.html")
 	cfg := &config.Config{}
@@ -119,6 +123,7 @@ func TestConfirm(t *testing.T) {
 }
 
 func TestConfirm_BadToken(t *testing.T) {
+	requireDB(t)
 	tmpl := parsePage("home.html", "subscribe_result.html")
 	cfg := &config.Config{}
 	mailer := mail.New(cfg)
@@ -136,6 +141,7 @@ func TestConfirm_BadToken(t *testing.T) {
 }
 
 func TestConfirm_MissingToken(t *testing.T) {
+	requireDB(t)
 	tmpl := parsePage("home.html", "subscribe_result.html")
 	cfg := &config.Config{}
 	mailer := mail.New(cfg)
@@ -152,6 +158,7 @@ func TestConfirm_MissingToken(t *testing.T) {
 }
 
 func TestUnsubscribe(t *testing.T) {
+	requireDB(t)
 	cleanAll(t)
 	tmpl := parsePage("home.html", "subscribe_result.html")
 	cfg := &config.Config{}
@@ -173,6 +180,7 @@ func TestUnsubscribe(t *testing.T) {
 }
 
 func TestUnsubscribe_BadToken(t *testing.T) {
+	requireDB(t)
 	tmpl := parsePage("home.html", "subscribe_result.html")
 	cfg := &config.Config{}
 	mailer := mail.New(cfg)

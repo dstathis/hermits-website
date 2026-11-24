@@ -1,7 +1,7 @@
 IMAGE := dstathis/hermits-website
 TAG   := latest
 
-.PHONY: help test test-unit image push run stop logs clean lint vet
+.PHONY: help test test-unit image push run stop logs clean lint vet deploy seed
 
 help: ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-12s\033[0m %s\n", $$1, $$2}'
@@ -9,8 +9,8 @@ help: ## Show this help
 test: ## Run full test suite (requires Docker)
 	./scripts/test.sh
 
-test-unit: ## Run unit tests only (no database needed)
-	go test -v ./internal/middleware/... ./internal/config/... ./internal/mail/...
+test-unit: ## Run unit tests only (database-backed tests report as SKIP)
+	go test -v ./...
 
 lint: ## Run go vet
 	go vet ./...

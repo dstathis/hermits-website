@@ -15,33 +15,46 @@ import (
 
 var testDB *sql.DB
 
+// TestMain connects to the test database when TEST_DATABASE_URL is set. When it
+// is not, testDB is left nil and m.Run() still executes, so each DB-backed test
+// reports an explicit SKIP via requireDB. Exiting early here instead would make
+// the package print "ok" having run zero tests, which hides whether a test has
+// ever actually executed.
 func TestMain(m *testing.M) {
-	dbURL := os.Getenv("TEST_DATABASE_URL")
-	if dbURL == "" {
-		fmt.Println("TEST_DATABASE_URL not set, skipping handler tests")
-		os.Exit(0)
-	}
-
-	var err error
-	testDB, err = sql.Open("postgres", dbURL)
-	if err != nil {
-		log.Fatalf("Failed to open test database: %v", err)
-	}
-
-	for i := 0; i < 30; i++ {
-		if err := testDB.Ping(); err == nil {
-			break
+	if dbURL := os.Getenv("TEST_DATABASE_URL"); dbURL != "" {
+		var err error
+		testDB, err = sql.Open("postgres", dbURL)
+		if err != nil {
+			log.Fatalf("Failed to open test database: %v", err)
 		}
-		time.Sleep(500 * time.Millisecond)
-	}
 
-	if err := testDB.Ping(); err != nil {
-		log.Fatalf("Failed to connect to test database: %v", err)
+		for i := 0; i < 30; i++ {
+			if err := testDB.Ping(); err == nil {
+				break
+			}
+			time.Sleep(500 * time.Millisecond)
+		}
+
+		if err := testDB.Ping(); err != nil {
+			log.Fatalf("Failed to connect to test database: %v", err)
+		}
+	} else {
+		fmt.Println("TEST_DATABASE_URL not set; database-backed tests will be skipped (run `make test`)")
 	}
 
 	code := m.Run()
-	testDB.Close()
+	if testDB != nil {
+		testDB.Close()
+	}
 	os.Exit(code)
+}
+
+// requireDB skips a test that needs PostgreSQL when no test database is configured.
+func requireDB(t *testing.T) {
+	t.Helper()
+	if testDB == nil {
+		t.Skip("TEST_DATABASE_URL not set; run `make test`")
+	}
 }
 
 func cleanTable(t *testing.T, table string) {

@@ -10,6 +10,7 @@ import (
 )
 
 func TestHomeHandler_OK(t *testing.T) {
+	requireDB(t)
 	cleanAll(t)
 	tmpl := parsePage("home.html", "subscribe_result.html")
 
@@ -32,6 +33,7 @@ func TestHomeHandler_OK(t *testing.T) {
 }
 
 func TestHomeHandler_WithNextEvent(t *testing.T) {
+	requireDB(t)
 	cleanAll(t)
 	tmpl := parsePage("home.html", "subscribe_result.html")
 
@@ -59,6 +61,7 @@ func TestHomeHandler_WithNextEvent(t *testing.T) {
 }
 
 func TestHomeHandler_404ForOtherPaths(t *testing.T) {
+	requireDB(t)
 	tmpl := parsePage("home.html", "subscribe_result.html")
 	h := &HomeHandler{DB: testDB, Templates: tmpl}
 

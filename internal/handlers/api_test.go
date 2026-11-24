@@ -45,6 +45,7 @@ func apiRequest(method, path, body string) *http.Request {
 }
 
 func TestAPIListEvents(t *testing.T) {
+	requireDB(t)
 	cleanAll(t)
 	router, _ := newAPIRouter()
 
@@ -69,6 +70,7 @@ func TestAPIListEvents(t *testing.T) {
 }
 
 func TestAPIListEvents_UpcomingFilter(t *testing.T) {
+	requireDB(t)
 	cleanAll(t)
 	router, _ := newAPIRouter()
 
@@ -90,6 +92,7 @@ func TestAPIListEvents_UpcomingFilter(t *testing.T) {
 }
 
 func TestAPICreateEvent(t *testing.T) {
+	requireDB(t)
 	cleanAll(t)
 	router, _ := newAPIRouter()
 
@@ -113,6 +116,7 @@ func TestAPICreateEvent(t *testing.T) {
 }
 
 func TestAPICreateEvent_MissingTitle(t *testing.T) {
+	requireDB(t)
 	cleanAll(t)
 	router, _ := newAPIRouter()
 
@@ -127,6 +131,7 @@ func TestAPICreateEvent_MissingTitle(t *testing.T) {
 }
 
 func TestAPICreateEvent_BadJSON(t *testing.T) {
+	requireDB(t)
 	cleanAll(t)
 	router, _ := newAPIRouter()
 
@@ -140,6 +145,7 @@ func TestAPICreateEvent_BadJSON(t *testing.T) {
 }
 
 func TestAPIGetEvent(t *testing.T) {
+	requireDB(t)
 	cleanAll(t)
 	router, _ := newAPIRouter()
 
@@ -161,6 +167,7 @@ func TestAPIGetEvent(t *testing.T) {
 }
 
 func TestAPIGetEvent_NotFound(t *testing.T) {
+	requireDB(t)
 	cleanAll(t)
 	router, _ := newAPIRouter()
 
@@ -174,6 +181,7 @@ func TestAPIGetEvent_NotFound(t *testing.T) {
 }
 
 func TestAPIUpdateEvent(t *testing.T) {
+	requireDB(t)
 	cleanAll(t)
 	router, _ := newAPIRouter()
 
@@ -196,6 +204,7 @@ func TestAPIUpdateEvent(t *testing.T) {
 }
 
 func TestAPIDeleteEvent(t *testing.T) {
+	requireDB(t)
 	cleanAll(t)
 	router, _ := newAPIRouter()
 
@@ -218,6 +227,7 @@ func TestAPIDeleteEvent(t *testing.T) {
 }
 
 func TestAPIListSubscribers(t *testing.T) {
+	requireDB(t)
 	cleanAll(t)
 	router, _ := newAPIRouter()
 
@@ -239,6 +249,7 @@ func TestAPIListSubscribers(t *testing.T) {
 }
 
 func TestAPIUnauthorized(t *testing.T) {
+	requireDB(t)
 	router, _ := newAPIRouter()
 
 	req := httptest.NewRequest(http.MethodGet, "/api/events", nil)
