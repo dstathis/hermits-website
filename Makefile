@@ -1,7 +1,7 @@
 IMAGE := dstathis/hermits-website
 TAG   := latest
 
-.PHONY: help test test-unit image push run stop logs clean lint vet deploy seed
+.PHONY: help test test-unit image push run stop logs clean lint vet deploy seed purge-pending
 
 help: ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-12s\033[0m %s\n", $$1, $$2}'
@@ -39,3 +39,7 @@ clean: ## Stop services and remove volumes
 
 seed: ## Create an admin user (usage: make seed USER=admin PASS=changeme EMAIL=admin@example.com)
 	docker compose exec app ./seed $(USER) $(PASS) $(EMAIL)
+
+purge-pending: ## Delete every unconfirmed subscriber (irreversible; prints the row count)
+	docker compose exec -T db psql -U hermits -d hermits \
+		-c "DELETE FROM subscribers WHERE confirmed = false;"
