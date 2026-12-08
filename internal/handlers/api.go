@@ -11,12 +11,12 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/derangedhermits/website/internal/db"
-	"github.com/derangedhermits/website/internal/mail"
+	"github.com/derangedhermits/website/internal/notify"
 )
 
 type APIHandler struct {
 	DB      *sql.DB
-	Mailer  *mail.Mailer
+	Mailer  notify.Sender
 	BaseURL string
 }
 
@@ -147,31 +147,15 @@ func (h *APIHandler) NotifySubscribers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	subs, err := db.GetConfirmedSubscriberEmails(h.DB)
+	sent, failed, err := notify.Subscribers(h.DB, h.Mailer, h.BaseURL, event)
 	if err != nil {
 		jsonError(w, "Failed to get subscribers", http.StatusInternalServerError)
 		return
 	}
 
-	if len(subs) == 0 {
-		jsonResponse(w, map[string]interface{}{"notified": 0}, http.StatusOK)
-		return
-	}
-
-	subject := "New Event: " + event.Title
-	adminH := &AdminHandler{BaseURL: h.BaseURL}
-
-	var errCount int
-	for _, sub := range subs {
-		body := adminH.renderNotificationEmail(event, sub.Token)
-		if err := h.Mailer.Send(sub.Email, subject, body); err != nil {
-			errCount++
-		}
-	}
-
 	jsonResponse(w, map[string]interface{}{
-		"notified": len(subs) - errCount,
-		"errors":   errCount,
+		"notified": sent,
+		"errors":   failed,
 	}, http.StatusOK)
 }
 

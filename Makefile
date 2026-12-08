@@ -40,6 +40,9 @@ clean: ## Stop services and remove volumes
 seed: ## Create an admin user (usage: make seed USER=admin PASS=changeme EMAIL=admin@example.com)
 	docker compose exec app ./seed $(USER) $(PASS) $(EMAIL)
 
-purge-pending: ## Delete every unconfirmed subscriber (irreversible; prints the row count)
+purge-pending: ## Delete every never-confirmed subscriber (irreversible; prints the row count)
 	docker compose exec -T db psql -U hermits -d hermits \
 		-c "DELETE FROM subscribers WHERE confirmed = false;"
+# confirmed = false means exactly one thing: signed up, never clicked the
+# confirmation link. Unsubscribing deletes the row outright, so this no longer
+# sweeps up people who left on purpose. See "Unsubscribing" in the README.

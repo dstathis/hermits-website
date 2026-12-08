@@ -20,6 +20,7 @@ import (
 	"github.com/derangedhermits/website/internal/handlers"
 	"github.com/derangedhermits/website/internal/mail"
 	"github.com/derangedhermits/website/internal/middleware"
+	"github.com/derangedhermits/website/internal/notify"
 )
 
 func main() {
@@ -38,9 +39,9 @@ func main() {
 
 	// Applied here, not only by the Postgres entrypoint: initdb scripts run
 	// just once, on an empty data directory, so an already-deployed database
-	// would never pick this up. The DDL is idempotent — see ApplySchemaFile.
-	if err := db.ApplySchemaFile(database, filepath.Join("migrations", "002_settings.sql")); err != nil {
-		slog.Error("Failed to apply the settings schema", "error", err)
+	// would never pick these up. See db.IdempotentMigrations.
+	if err := db.ApplyIdempotentMigrations(database, "migrations"); err != nil {
+		slog.Error("Failed to apply the schema migrations", "error", err)
 		os.Exit(1)
 	}
 
@@ -89,8 +90,19 @@ func main() {
 		Mailer:            mailer,
 		BaseURL:           cfg.BaseURL,
 		SessionSecret:     cfg.SessionSecret,
+		NotifyHour:        cfg.NotifyHour,
 	}
 	apiH := &handlers.APIHandler{DB: database, Mailer: mailer, BaseURL: cfg.BaseURL}
+
+	// Scheduled event announcements. Unlike the rate limiter's cleanup
+	// goroutine, this one is stoppable and joined below — a sweep in flight
+	// would otherwise race the deferred database.Close().
+	notifyCtx, stopNotify := context.WithCancel(context.Background())
+	notifyDone := make(chan struct{})
+	go func() {
+		defer close(notifyDone)
+		notify.Run(notifyCtx, database, mailer, cfg.BaseURL, cfg.NotifyHour)
+	}()
 
 	r := chi.NewRouter()
 	r.Use(chimw.Logger)
@@ -194,6 +206,10 @@ func main() {
 
 	<-done
 	slog.Info("Shutting down server...")
+
+	// Stop the scheduler and wait for it, before the deferred database.Close().
+	stopNotify()
+	<-notifyDone
 
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()

@@ -1,6 +1,7 @@
 package config
 
 import (
+	"log/slog"
 	"os"
 	"strconv"
 )
@@ -17,11 +18,31 @@ type Config struct {
 	SMTPUser string
 	SMTPPass string
 	SMTPFrom string
+
+	// NotifyHour is the hour of day, in Europe/Athens, at which scheduled event
+	// announcements go out.
+	NotifyHour int
 }
+
+// defaultNotifyHour is late enough to be a reasonable time to receive club mail
+// and is also the fallback for an out-of-range NOTIFY_HOUR.
+const defaultNotifyHour = 11
 
 func Load() *Config {
 	port, _ := strconv.Atoi(getEnv("PORT", "8080"))
 	smtpPort, _ := strconv.Atoi(getEnv("SMTP_PORT", "587"))
+
+	// A bad NOTIFY_HOUR falls back rather than failing the boot, but it is
+	// logged: silently sending at midnight because of a typo is worse than
+	// sending at the default.
+	notifyHour, err := strconv.Atoi(getEnv("NOTIFY_HOUR", strconv.Itoa(defaultNotifyHour)))
+	if err != nil || notifyHour < 0 || notifyHour > 23 {
+		slog.Warn("NOTIFY_HOUR is not an hour between 0 and 23; using the default",
+			"value", os.Getenv("NOTIFY_HOUR"),
+			"default", defaultNotifyHour,
+		)
+		notifyHour = defaultNotifyHour
+	}
 
 	return &Config{
 		Port:          port,
@@ -35,6 +56,8 @@ func Load() *Config {
 		SMTPUser: getEnv("SMTP_USER", ""),
 		SMTPPass: getEnv("SMTP_PASS", ""),
 		SMTPFrom: getEnv("SMTP_FROM", "noreply@derangedhermits.com"),
+
+		NotifyHour: notifyHour,
 	}
 }
 

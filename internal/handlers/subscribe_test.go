@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -208,7 +209,7 @@ func TestConfirm(t *testing.T) {
 
 	h := &SubscribeHandler{DB: testDB, Templates: tmpl, BaseURL: "http://localhost", Mailer: mailer}
 
-	sub, _ := db.CreateSubscriber(testDB, "confirm-test@example.com", "")
+	sub, _, _ := db.UpsertSubscriber(testDB, "confirm-test@example.com", "", 0)
 
 	handler := middleware.CSRF("test-secret")(http.HandlerFunc(h.Confirm))
 	req := httptest.NewRequest(http.MethodGet, "/confirm?token="+sub.Token, nil)
@@ -264,8 +265,13 @@ func TestUnsubscribe(t *testing.T) {
 
 	h := &SubscribeHandler{DB: testDB, Templates: tmpl, BaseURL: "http://localhost", Mailer: mailer}
 
-	sub, _ := db.CreateSubscriber(testDB, "unsub-test@example.com", "")
-	db.ConfirmSubscriber(testDB, sub.Token)
+	sub, _, err := db.UpsertSubscriber(testDB, "unsub-test@example.com", "", 0)
+	if err != nil {
+		t.Fatalf("UpsertSubscriber: %v", err)
+	}
+	if err := db.ConfirmSubscriber(testDB, sub.Token); err != nil {
+		t.Fatalf("ConfirmSubscriber: %v", err)
+	}
 
 	handler := middleware.CSRF("test-secret")(http.HandlerFunc(h.Unsubscribe))
 	req := httptest.NewRequest(http.MethodGet, "/unsubscribe?token="+sub.Token, nil)
@@ -274,6 +280,26 @@ func TestUnsubscribe(t *testing.T) {
 
 	if rec.Code != http.StatusOK {
 		t.Errorf("expected 200, got %d", rec.Code)
+	}
+
+	// Gone, not flagged unconfirmed.
+	subs, err := db.GetAllSubscribers(testDB)
+	if err != nil {
+		t.Fatalf("GetAllSubscribers: %v", err)
+	}
+	for _, existing := range subs {
+		if existing.Email == "unsub-test@example.com" {
+			t.Error("the subscriber row survived unsubscribe")
+		}
+	}
+
+	// Second click: the row is gone, so there is nothing to match. 404 is the
+	// deliberate outcome, not an accident — prefetchers and double-clicks will
+	// hit this.
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/unsubscribe?token="+sub.Token, nil))
+	if rec.Code != http.StatusNotFound {
+		t.Errorf("second unsubscribe gave %d, want 404", rec.Code)
 	}
 }
 
@@ -646,9 +672,16 @@ func TestSubscribe_DisabledHidesFormEverywhere(t *testing.T) {
 		t.Fatalf("SetSubscriptionsEnabled: %v", err)
 	}
 
-	sub, err := db.CreateSubscriber(testDB, "confirm-while-paused@example.com", "")
+	// A row per case, not one shared between them: unsubscribe now deletes, so
+	// a shared row would make these subtests order-dependent and break under
+	// -run selection.
+	confirmSub, _, err := db.UpsertSubscriber(testDB, "confirm-while-paused@example.com", "", 0)
 	if err != nil {
-		t.Fatalf("CreateSubscriber: %v", err)
+		t.Fatalf("UpsertSubscriber: %v", err)
+	}
+	unsubSub, _, err := db.UpsertSubscriber(testDB, "unsub-while-paused@example.com", "", 0)
+	if err != nil {
+		t.Fatalf("UpsertSubscriber: %v", err)
 	}
 
 	subH := &SubscribeHandler{
@@ -666,8 +699,8 @@ func TestSubscribe_DisabledHidesFormEverywhere(t *testing.T) {
 		{"home", "/", http.HandlerFunc((&HomeHandler{DB: testDB, Templates: parsePage("home.html")}).ServeHTTP)},
 		{"events", "/events", http.HandlerFunc((&EventsHandler{DB: testDB, Templates: parsePage("events.html")}).List)},
 		// These two render the home layout, so they carry the form as well.
-		{"confirm", "/confirm?token=" + sub.Token, http.HandlerFunc(subH.Confirm)},
-		{"unsubscribe", "/unsubscribe?token=" + sub.Token, http.HandlerFunc(subH.Unsubscribe)},
+		{"confirm", "/confirm?token=" + confirmSub.Token, http.HandlerFunc(subH.Confirm)},
+		{"unsubscribe", "/unsubscribe?token=" + unsubSub.Token, http.HandlerFunc(subH.Unsubscribe)},
 	}
 
 	for _, tc := range cases {
@@ -730,5 +763,196 @@ func TestSubscribe_DisabledHTMXFragment(t *testing.T) {
 	}
 	if !containsString(rec.Body.String(), "temporarily paused") {
 		t.Errorf("fragment should explain the pause, got: %s", rec.Body.String())
+	}
+}
+
+// --- Confirmation resend ---
+
+// recordingSender captures what the handler would have mailed. The Mailer field
+// is a notify.Sender interface, so these tests can finally assert on delivery
+// rather than running against a permanently-disabled mail.Mailer.
+type recordingSender struct {
+	mu   sync.Mutex
+	sent []string
+}
+
+func (r *recordingSender) Enabled() bool { return true }
+
+func (r *recordingSender) Send(to, subject, htmlBody string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.sent = append(r.sent, to)
+	return nil
+}
+
+func (r *recordingSender) recipients() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]string(nil), r.sent...)
+}
+
+// postSubscribe submits the form through the CSRF middleware and waits briefly,
+// because the confirmation email is sent from a goroutine.
+func postSubscribe(t *testing.T, h *SubscribeHandler, email string) *httptest.ResponseRecorder {
+	t.Helper()
+	token := getCSRFToken(t)
+
+	form := url.Values{}
+	form.Set("email", email)
+	form.Set("csrf_token", token)
+
+	req := httptest.NewRequest(http.MethodPost, "/subscribe", strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("HX-Request", "true") // render the fragment so the copy is assertable
+	req.AddCookie(&http.Cookie{Name: "csrf_token", Value: token})
+	rec := httptest.NewRecorder()
+
+	sender := h.Mailer.(*recordingSender)
+	before := len(sender.recipients())
+
+	middleware.CSRF("test-secret")(http.HandlerFunc(h.Subscribe)).ServeHTTP(rec, req)
+
+	// The send is deliberately off the request path, so wait for the goroutine.
+	// Polling for growth past the pre-request count — rather than for any mail
+	// at all — is what lets a test assert that *no* additional email was sent:
+	// that case waits out the whole window instead of returning immediately
+	// because an earlier email is already recorded.
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		if len(sender.recipients()) > before {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	return rec
+}
+
+func newRecordingSubscribeHandler(sender *recordingSender) *SubscribeHandler {
+	return &SubscribeHandler{
+		DB:        testDB,
+		Templates: parsePage("home.html", "subscribe_result.html"),
+		BaseURL:   "http://localhost",
+		Mailer:    sender,
+	}
+}
+
+// The dead end this fixes: a pending row used to short-circuit on ON CONFLICT DO
+// NOTHING, so a person whose first confirmation email went astray was told they
+// were already subscribed and never got another one.
+func TestSubscribe_ResendsConfirmationToPendingSubscriber(t *testing.T) {
+	requireDB(t)
+	cleanAll(t)
+
+	existing, _, err := db.UpsertSubscriber(testDB, "pending@example.com", "", 0)
+	if err != nil {
+		t.Fatalf("UpsertSubscriber: %v", err)
+	}
+	// Put the row out of its cooldown so the handler is allowed to resend.
+	if _, err := testDB.Exec(
+		`UPDATE subscribers SET confirmation_sent_at = now() - interval '1 hour' WHERE id = $1`,
+		existing.ID); err != nil {
+		t.Fatalf("backdate confirmation_sent_at: %v", err)
+	}
+
+	sender := &recordingSender{}
+	rec := postSubscribe(t, newRecordingSubscribeHandler(sender), "pending@example.com")
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if got := sender.recipients(); len(got) != 1 || got[0] != "pending@example.com" {
+		t.Errorf("mail went to %v, want one confirmation to pending@example.com", got)
+	}
+	// Not the "already subscribed" dead end any more.
+	if containsString(rec.Body.String(), "already subscribed") {
+		t.Error("a pending subscriber was told they are already subscribed")
+	}
+	if !containsString(rec.Body.String(), "Check your inbox") {
+		t.Error("expected the check-your-inbox message")
+	}
+	// Still exactly one row — a resend must not duplicate the subscriber.
+	subs, err := db.GetAllSubscribers(testDB)
+	if err != nil {
+		t.Fatalf("GetAllSubscribers: %v", err)
+	}
+	if len(subs) != 1 {
+		t.Errorf("got %d subscriber rows, want 1", len(subs))
+	}
+}
+
+// Without a cooldown, POST /subscribe would be an email-bombing amplifier: it is
+// public, unauthenticated, and rate-limited only per IP.
+func TestSubscribe_ThrottlesRepeatedConfirmations(t *testing.T) {
+	requireDB(t)
+	cleanAll(t)
+
+	sender := &recordingSender{}
+	h := newRecordingSubscribeHandler(sender)
+
+	// First request creates the row and sends one confirmation.
+	postSubscribe(t, h, "eager@example.com")
+	if got := sender.recipients(); len(got) != 1 {
+		t.Fatalf("first request mailed %v, want exactly one", got)
+	}
+
+	// Immediately again: inside the cooldown, so no second email.
+	rec := postSubscribe(t, h, "eager@example.com")
+	if got := sender.recipients(); len(got) != 1 {
+		t.Errorf("second request mailed %v, want no additional email", got)
+	}
+	// The visitor must not be able to tell: same successful message.
+	if !containsString(rec.Body.String(), "Check your inbox") {
+		t.Errorf("throttled request should still read as success, got: %s", rec.Body.String())
+	}
+}
+
+func TestSubscribe_ConfirmedSubscriberGetsNoEmail(t *testing.T) {
+	requireDB(t)
+	cleanAll(t)
+
+	existing, _, err := db.UpsertSubscriber(testDB, "member@example.com", "", 0)
+	if err != nil {
+		t.Fatalf("UpsertSubscriber: %v", err)
+	}
+	if err := db.ConfirmSubscriber(testDB, existing.Token); err != nil {
+		t.Fatalf("ConfirmSubscriber: %v", err)
+	}
+
+	sender := &recordingSender{}
+	rec := postSubscribe(t, newRecordingSubscribeHandler(sender), "member@example.com")
+
+	if got := sender.recipients(); len(got) != 0 {
+		t.Errorf("mailed %v, want nothing for an already-confirmed address", got)
+	}
+	if !containsString(rec.Body.String(), "already subscribed") {
+		t.Errorf("expected the already-subscribed message, got: %s", rec.Body.String())
+	}
+}
+
+// Unsubscribing frees the email, so someone who left — or was unsubscribed by a
+// link prefetcher — can sign up again through the form.
+func TestSubscribe_AfterUnsubscribeWorksAgain(t *testing.T) {
+	requireDB(t)
+	cleanAll(t)
+
+	first, _, err := db.UpsertSubscriber(testDB, "returning@example.com", "", 0)
+	if err != nil {
+		t.Fatalf("UpsertSubscriber: %v", err)
+	}
+	if err := db.ConfirmSubscriber(testDB, first.Token); err != nil {
+		t.Fatalf("ConfirmSubscriber: %v", err)
+	}
+	if err := db.UnsubscribeByToken(testDB, first.Token); err != nil {
+		t.Fatalf("UnsubscribeByToken: %v", err)
+	}
+
+	sender := &recordingSender{}
+	rec := postSubscribe(t, newRecordingSubscribeHandler(sender), "returning@example.com")
+
+	if got := sender.recipients(); len(got) != 1 || got[0] != "returning@example.com" {
+		t.Errorf("mail went to %v, want a fresh confirmation", got)
+	}
+	if containsString(rec.Body.String(), "already subscribed") {
+		t.Error("a returning subscriber was turned away as already subscribed")
 	}
 }

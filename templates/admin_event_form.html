@@ -79,6 +79,30 @@
                 <textarea id="description" name="description" rows="6" class="input">{{.Event.Description}}</textarea>
             </div>
 
+            <!-- On the edit form too, not just create: parseEventForm is shared and
+                 UpdateEvent writes these columns, so a form that omitted them would
+                 silently disarm the announcement on every edit. -->
+            <div class="form-check">
+                {{$notifyOn := .Event.NotifyEnabled}}{{if .IsNew}}{{$notifyOn = true}}{{end}}
+                <input type="checkbox" id="notify_enabled" name="notify_enabled" value="1" {{if
+                    $notifyOn}}checked{{end}}>
+                <label for="notify_enabled">Automatically email subscribers before this event</label>
+            </div>
+
+            <div class="form-group">
+                <label for="notify_days_before">Days before the event to send</label>
+                {{$days := .Event.NotifyDaysBefore}}{{if .IsNew}}{{$days = 7}}{{end}}
+                <input type="number" id="notify_days_before" name="notify_days_before" value="{{$days}}" min="0"
+                    max="365" class="input">
+                <p class="form-hint">Goes out at {{.NotifyHour}}:00 Athens time that day. If the event is already
+                    closer than this, it goes out at the next check instead of being skipped.</p>
+                {{if and (not .IsNew) .Event.NotifiedAt.Valid}}
+                <p class="form-hint">Already announced on {{formatDate .Event.NotifiedAt.Time "02 Jan 2006 15:04"}} —
+                    changing these settings will not send it again. Use <strong>Notify</strong> on the dashboard to
+                    re-send on purpose.</p>
+                {{end}}
+            </div>
+
             <div class="form-actions">
                 <button type="submit" class="btn">{{if .IsNew}}Create Event{{else}}Update Event{{end}}</button>
                 <a href="/admin" class="btn btn-secondary">Cancel</a>

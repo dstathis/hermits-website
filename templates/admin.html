@@ -42,6 +42,7 @@
                         <th>Format</th>
                         <th>Date</th>
                         <th>Location</th>
+                        <th>Announcement</th>
                         <th>Actions</th>
                     </tr>
                 </thead>
@@ -51,7 +52,13 @@
                         <td>{{.Title}}</td>
                         <td>{{.Format}}</td>
                         <td>{{formatDate .Date "02 Jan 2006 15:04"}}</td>
-                        <td>{{.Location}}</td>
+                        <td>
+                            {{if .NotifiedAt.Valid}}<span style="color:#4ecca3;">✓ sent {{formatDate
+                                .NotifiedAt.Time "02 Jan"}}</span>
+                            {{else if .NotifyEnabled}}<span style="color:#e8a838;">⏳ {{.NotifyDaysBefore}}d
+                                before</span>
+                            {{else}}<span style="color:#888;">—</span>{{end}}
+                        </td>
                         <td class="actions">
                             <a href="/admin/events/{{.ID}}/edit" class="btn btn-sm">Edit</a>
                             <a href="/admin/events/new?copy={{.ID}}" class="btn btn-sm btn-secondary">Copy</a>

@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strconv"
 )
 
@@ -27,6 +28,29 @@ func ApplySchemaFile(db *sql.DB, path string) error {
 	}
 	if _, err := db.Exec(string(stmts)); err != nil {
 		return fmt.Errorf("apply %s: %w", path, err)
+	}
+	return nil
+}
+
+// IdempotentMigrations are the schema files the server re-applies on every boot,
+// in order. 001_init.sql is deliberately absent: it uses plain CREATE TABLE and
+// only ever runs on a fresh database via docker-entrypoint-initdb.d.
+//
+// One list, because the server and all three test packages need the same set —
+// a per-caller list would drift the moment a migration was added.
+var IdempotentMigrations = []string{
+	"002_settings.sql",
+	"003_event_notifications.sql",
+	"004_subscriber_confirmation.sql",
+}
+
+// ApplyIdempotentMigrations applies every file in IdempotentMigrations, resolved
+// against dir.
+func ApplyIdempotentMigrations(db *sql.DB, dir string) error {
+	for _, name := range IdempotentMigrations {
+		if err := ApplySchemaFile(db, filepath.Join(dir, name)); err != nil {
+			return err
+		}
 	}
 	return nil
 }

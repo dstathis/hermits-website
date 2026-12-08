@@ -8,19 +8,30 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/derangedhermits/website/internal/db"
-	"github.com/derangedhermits/website/internal/mail"
 	"github.com/derangedhermits/website/internal/middleware"
+	"github.com/derangedhermits/website/internal/notify"
 )
 
 var emailRegex = regexp.MustCompile(`^[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}$`)
+
+// confirmationResendAfter is how long a pending subscriber must wait before the
+// form will email them another confirmation link.
+//
+// Something has to throttle it. POST /subscribe is public and unauthenticated,
+// and rate-limited only per-IP (5/min, see cmd/server/main.go), so without a
+// cooldown anyone rotating IPs could use the form to mail an arbitrary address
+// indefinitely. The old ON CONFLICT DO NOTHING prevented that only by accident —
+// it never resent anything to anyone.
+const confirmationResendAfter = 15 * time.Minute
 
 type SubscribeHandler struct {
 	DB        *sql.DB
 	Templates *template.Template
 	BaseURL   string
-	Mailer    *mail.Mailer
+	Mailer    notify.Sender
 }
 
 func (h *SubscribeHandler) Subscribe(w http.ResponseWriter, r *http.Request) {
@@ -80,22 +91,37 @@ func (h *SubscribeHandler) Subscribe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	sub, err := db.CreateSubscriber(h.DB, email, name)
+	sub, result, err := db.UpsertSubscriber(h.DB, email, name, confirmationResendAfter)
 	if err != nil {
+		slog.Error("Failed to record a subscription", "error", err)
 		http.Error(w, "Internal server error", http.StatusInternalServerError)
 		return
 	}
 
-	// Send confirmation email (non-blocking — don't leak whether the email already existed)
-	if sub != nil {
+	switch result {
+	case db.SubscribeConfirmationDue:
+		// Non-blocking — don't make the visitor wait on an SMTP handshake, and
+		// don't leak through timing whether the address was already known.
 		go func() {
 			if err := h.sendConfirmationEmail(sub); err != nil {
 				slog.Error("Failed to send confirmation email", "email", sub.Email, "error", err)
 			}
 		}()
+	case db.SubscribeConfirmationThrottled:
+		// Logged with the address, unlike the honeypot trip above: this row is
+		// already stored, so the log records nothing the database does not
+		// already hold. A honeypot submission is discarded, which is why that
+		// one deliberately keeps no address.
+		slog.Info("Confirmation email suppressed by the resend cooldown",
+			"email", sub.Email,
+			"cooldown", confirmationResendAfter,
+		)
 	}
 
-	h.respondSuccess(w, r, sub == nil)
+	// AlreadyExists means strictly "already confirmed". A throttled request gets
+	// the ordinary "check your inbox" — accurate, since one went out minutes
+	// ago, and it keeps the cooldown invisible.
+	h.respondSuccess(w, r, result == db.SubscribeAlreadyConfirmed)
 }
 
 // respondSuccess renders the "check your inbox" outcome. alreadyExists selects

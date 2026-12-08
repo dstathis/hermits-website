@@ -44,14 +44,15 @@ cp .env.example .env
 | `SMTP_USER` | SMTP username | |
 | `SMTP_PASS` | SMTP password | |
 | `SMTP_FROM` | From address for emails | `noreply@derangedhermits.com` |
+| `NOTIFY_HOUR` | Hour (0-23, Europe/Athens) scheduled announcements go out | `11` |
 
 For production, generate secrets with `openssl rand -hex 32`.
 
 ## Features
 
 - **Event management** — create, edit, delete events from the admin panel
-- **Email subscriptions** — double opt-in confirmation email flow
-- **Event notifications** — notify confirmed subscribers about new events with per-subscriber unsubscribe tokens
+- **Email subscriptions** — double opt-in confirmation email flow, with confirmation re-sends and hard-delete unsubscribes (see [Unsubscribing](#unsubscribing))
+- **Scheduled event announcements** — each event opts in to an automatic email N days beforehand, with per-subscriber unsubscribe tokens (see [Scheduled event announcements](#scheduled-event-announcements))
 - **iCal downloads** — add events to your calendar
 - **JSON API** — programmatic access with Bearer token auth
 - **CSRF protection** — double-submit cookie pattern on all browser forms
@@ -62,6 +63,107 @@ For production, generate secrets with `openssl rand -hex 32`.
 - **Health check** — `GET /health` endpoint
 - **Graceful shutdown** — drains connections on SIGTERM
 - **Structured logging** — JSON logs via `log/slog`
+
+## Scheduled event announcements
+
+The event form arms an announcement per event: a checkbox (ticked by default for
+a new event) and a lead time in days (7 by default). A background sweep every 15
+minutes sends each armed announcement at `NOTIFY_HOUR` in Europe/Athens on the
+day that many days before the event. Nothing is sent at creation time, and the
+dashboard's **Notify** button remains the manual override for sending on demand.
+
+The send ledger is the `notified_at` column on `events`, and the thing that makes
+it reliable is that `db.ClaimDueEventNotifications` stamps it **inside the same
+`UPDATE` that selects the due rows**. A claim and a read are therefore one
+atomic operation, so a restart mid-sweep, two overlapping sweeps, or two app
+instances cannot all send the same announcement — unlike the single-ingress
+assumption the rate limiter depends on, this part is genuinely safe to run more
+than one of.
+
+Four behaviours that look like bugs and are not:
+
+- **A lead time that has already passed counts as due.** Create an event three
+  days out with a seven-day lead and it goes out on the next sweep rather than
+  never. Skipping it would be a silent no-op, which is the exact failure this
+  feature was built to end.
+- **An announcement that reached nobody is not recorded.** If every single send
+  fails — which is what an empty `SMTP_HOST` or a dead relay looks like — the
+  claim is released and the next sweep retries, logging one `ERROR` per
+  recipient. Zero *confirmed subscribers* is different: there was nobody to tell,
+  so the claim stands and the event is not retried forever.
+- **Editing an event never re-arms it.** `db.UpdateEvent` deliberately leaves
+  `notified_at` alone, so fixing a typo in a title does not mail the list twice.
+  The edit form says so when the announcement has already gone out.
+- **`migrations/003_event_notifications.sql` defaults `notify_enabled` to
+  `false`,** even though the form ticks the box. That default is what stops
+  deploying the migration from announcing the entire existing calendar at once.
+  Changing it to `true` would do exactly that on the next `make deploy`.
+
+The scheduler is the only stoppable background worker in the codebase:
+`cmd/server/main.go` cancels its context on SIGTERM and then *waits* for it,
+because `defer database.Close()` would otherwise race a sweep still in flight.
+Do not copy `internal/middleware/ratelimit.go`'s cleanup goroutine as a model —
+it is a bare `for`/`sleep` loop with no exit condition and leaks one goroutine
+per limiter.
+
+## Unsubscribing
+
+`/unsubscribe?token=...` **deletes** the subscriber row. It used to set
+`confirmed = false` and keep the row, which made an unsubscribed person
+indistinguishable from someone who signed up and never clicked their
+confirmation link. Four things followed from that, none of them obvious:
+
+- the admin panel showed them as "⏳ Pending", so who had left was unknowable
+- `make purge-pending` deleted them as collateral, since it targets
+  `confirmed = false`
+- the dead row kept holding the `UNIQUE` email, so the subscribe form's
+  `ON CONFLICT (email) DO NOTHING` told them "you're already subscribed" and sent
+  nothing. **They could never get back on the list** without an admin deleting
+  the row by hand
+- `ConfirmSubscriber` matches `WHERE token = $1 AND confirmed = false`, so the
+  confirmation link in their *original* signup email went live again and could
+  silently resurrect a subscription they had deliberately cancelled
+
+Two consequences of the hard delete worth knowing:
+
+- **A second click on an unsubscribe link returns 404.** The row is gone, so
+  there is nothing to match, and unsubscribe is no longer idempotent. This will
+  happen in practice — `/unsubscribe` is a bare GET, and mail scanners and
+  browser prefetchers follow GET links in email. The compensating fact is that an
+  accidental unsubscribe is now **recoverable**: the email address is free again,
+  so the person can simply subscribe once more. Under the old behaviour they were
+  stuck until an admin intervened. `TestUnsubscribeByToken_SecondCallFails` pins
+  the 404 so it reads as a decision rather than an accident.
+- **`confirmed = false` now means exactly one thing**: signed up, never
+  confirmed. That makes the admin panel's "⏳ Pending" badge unambiguous and
+  `make purge-pending` do precisely what its name says.
+
+Still open, and the reason the 404 above is tolerable rather than good:
+`/unsubscribe` has no confirmation step, so a prefetcher can unsubscribe someone
+who never clicked. The fix is a POST confirmation page; it is not implemented.
+
+### Re-sending confirmation emails
+
+`POST /subscribe` on an address that already has an **unconfirmed** row re-sends
+the confirmation email rather than silently doing nothing, which is what used to
+trap anyone whose first confirmation email was lost or filtered. The existing
+token is reused, so a link from the earlier attempt keeps working.
+
+`db.UpsertSubscriber` will only resend once per `confirmationResendAfter`
+(15 minutes, `internal/handlers/subscribe.go`), tracked in
+`subscribers.confirmation_sent_at`. That cooldown is load-bearing: the endpoint
+is public, unauthenticated, and rate-limited only per-IP, so an unthrottled
+resend would let anyone rotating addresses use the form to mail a victim
+indefinitely. A throttled request is indistinguishable from a successful one to
+the visitor — it still says to check the inbox, which is true, one went out
+minutes ago.
+
+A `NULL` `confirmation_sent_at` is immediately resendable. That is both the state
+of every row predating `migrations/004_subscriber_confirmation.sql` and the
+desired behaviour: it unsticks everyone currently stranded unconfirmed.
+
+An address that is **already confirmed** gets no email and is told it is already
+subscribed.
 
 ## Reverse proxy & trust model
 
@@ -118,7 +220,9 @@ shared form partial renders an explanation asking visitors to try again later
 instead of the form, and `POST /subscribe` refuses to create rows regardless of
 what the page showed — so a stale tab, a cached page, or a bot posting directly
 is turned away too. Existing subscribers, pending confirmations, unsubscribe
-links and event notifications all keep working; only new signups stop.
+links and event notifications all keep working; only new signups stop. Note that
+"pending confirmations keep working" includes the re-send path, so a paused form
+will not re-send either — the switch is checked before anything is stored.
 
 The state lives in the `settings` table (key `subscriptions_enabled`) rather
 than in process memory, so a restart or redeploy in the middle of a spam wave
@@ -202,7 +306,8 @@ internal/config/              — Environment-based configuration
 internal/db/                  — Database queries (events, subscribers, auth)
 internal/handlers/            — HTTP handlers (home, events, subscribe, admin, API)
 internal/mail/                — SMTP email sending
-internal/middleware/           — CSRF, rate limiting, auth, session signing
+internal/middleware/          — CSRF, rate limiting, auth, session signing
+internal/notify/              — Event announcement email + the scheduler that sends it
 migrations/                   — SQL schema & migrations
 templates/                    — Go HTML templates
 static/                       — CSS, images

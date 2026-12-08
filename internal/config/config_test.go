@@ -7,7 +7,7 @@ import (
 
 func TestLoad_Defaults(t *testing.T) {
 	// Clear any environment variables that could interfere
-	envVars := []string{"PORT", "DATABASE_URL", "SESSION_SECRET", "API_KEY", "BASE_URL", "SMTP_HOST", "SMTP_PORT", "SMTP_USER", "SMTP_PASS", "SMTP_FROM"}
+	envVars := []string{"PORT", "DATABASE_URL", "SESSION_SECRET", "API_KEY", "BASE_URL", "SMTP_HOST", "SMTP_PORT", "SMTP_USER", "SMTP_PASS", "SMTP_FROM", "NOTIFY_HOUR"}
 	saved := make(map[string]string)
 	for _, k := range envVars {
 		saved[k] = os.Getenv(k)
@@ -52,7 +52,7 @@ func TestLoad_FromEnv(t *testing.T) {
 	os.Setenv("SMTP_PASS", "smtppass")
 	os.Setenv("SMTP_FROM", "events@example.com")
 	defer func() {
-		for _, k := range []string{"PORT", "DATABASE_URL", "SESSION_SECRET", "API_KEY", "BASE_URL", "SMTP_HOST", "SMTP_PORT", "SMTP_USER", "SMTP_PASS", "SMTP_FROM"} {
+		for _, k := range []string{"PORT", "DATABASE_URL", "SESSION_SECRET", "API_KEY", "BASE_URL", "SMTP_HOST", "SMTP_PORT", "SMTP_USER", "SMTP_PASS", "SMTP_FROM", "NOTIFY_HOUR"} {
 			os.Unsetenv(k)
 		}
 	}()
@@ -100,5 +100,45 @@ func TestGetEnv(t *testing.T) {
 	}
 	if v := getEnv("TEST_HERMITS_MISSING", "fallback"); v != "fallback" {
 		t.Errorf("expected 'fallback', got %q", v)
+	}
+}
+
+func TestLoad_NotifyHour(t *testing.T) {
+	saved, had := os.LookupEnv("NOTIFY_HOUR")
+	defer func() {
+		if had {
+			os.Setenv("NOTIFY_HOUR", saved)
+		} else {
+			os.Unsetenv("NOTIFY_HOUR")
+		}
+	}()
+
+	tests := []struct {
+		name string
+		set  bool
+		env  string
+		want int
+	}{
+		{name: "unset falls back to the default", want: defaultNotifyHour},
+		{name: "valid hour", set: true, env: "7", want: 7},
+		{name: "midnight is valid", set: true, env: "0", want: 0},
+		{name: "last hour is valid", set: true, env: "23", want: 23},
+		// A typo must not silently mail the list at an arbitrary hour.
+		{name: "out of range", set: true, env: "24", want: defaultNotifyHour},
+		{name: "negative", set: true, env: "-1", want: defaultNotifyHour},
+		{name: "not a number", set: true, env: "noon", want: defaultNotifyHour},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.set {
+				os.Setenv("NOTIFY_HOUR", tc.env)
+			} else {
+				os.Unsetenv("NOTIFY_HOUR")
+			}
+			if got := Load().NotifyHour; got != tc.want {
+				t.Errorf("NOTIFY_HOUR=%q gave NotifyHour=%d, want %d", tc.env, got, tc.want)
+			}
+		})
 	}
 }

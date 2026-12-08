@@ -13,6 +13,8 @@ services:
     volumes:
       - ./migrations/001_init.sql:/docker-entrypoint-initdb.d/001_init.sql
       - ./migrations/002_settings.sql:/docker-entrypoint-initdb.d/002_settings.sql
+      - ./migrations/003_event_notifications.sql:/docker-entrypoint-initdb.d/003_event_notifications.sql
+      - ./migrations/004_subscriber_confirmation.sql:/docker-entrypoint-initdb.d/004_subscriber_confirmation.sql
     healthcheck:
       test: [ "CMD-SHELL", "pg_isready -U hermits_test" ]
       interval: 2s

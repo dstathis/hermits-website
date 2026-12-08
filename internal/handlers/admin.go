@@ -6,14 +6,16 @@ import (
 	"html/template"
 	"log/slog"
 	"net/http"
+	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
 
 	"github.com/derangedhermits/website/internal/db"
-	"github.com/derangedhermits/website/internal/mail"
 	"github.com/derangedhermits/website/internal/middleware"
+	"github.com/derangedhermits/website/internal/notify"
 )
 
 type AdminHandler struct {
@@ -22,10 +24,18 @@ type AdminHandler struct {
 	DashTemplate      *template.Template
 	EventFormTemplate *template.Template
 	InviteTemplate    *template.Template
-	Mailer            *mail.Mailer
+	Mailer            notify.Sender
 	BaseURL           string
 	SessionSecret     string
+
+	// NotifyHour is rendered in the event form's help text so the admin knows
+	// when an armed announcement will actually go out.
+	NotifyHour int
 }
+
+// defaultNotifyDaysBefore is the lead time the event form pre-fills, and the
+// fallback when the field arrives empty.
+const defaultNotifyDaysBefore = 7
 
 // GET /admin/login
 // GET /admin/login
@@ -147,9 +157,10 @@ func (h *AdminHandler) NewEventForm(w http.ResponseWriter, r *http.Request) {
 	}
 
 	data := map[string]interface{}{
-		"Event":     event,
-		"IsNew":     true,
-		"CSRFField": middleware.CSRFTemplateField(r),
+		"Event":      event,
+		"IsNew":      true,
+		"NotifyHour": h.NotifyHour,
+		"CSRFField":  middleware.CSRFTemplateField(r),
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	h.EventFormTemplate.Execute(w, data)
@@ -164,9 +175,10 @@ func (h *AdminHandler) EditEventForm(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	data := map[string]interface{}{
-		"Event":     event,
-		"IsNew":     false,
-		"CSRFField": middleware.CSRFTemplateField(r),
+		"Event":      event,
+		"IsNew":      false,
+		"NotifyHour": h.NotifyHour,
+		"CSRFField":  middleware.CSRFTemplateField(r),
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	h.EventFormTemplate.Execute(w, data)
@@ -213,6 +225,10 @@ func (h *AdminHandler) DeleteEvent(w http.ResponseWriter, r *http.Request) {
 }
 
 // POST /admin/events/{id}/notify
+//
+// The manual override. It deliberately ignores notified_at — re-announcing an
+// event on purpose is the entire point of this button, so unlike the scheduler
+// it neither claims nor consults the send ledger.
 func (h *AdminHandler) NotifySubscribers(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	event, err := db.GetEventByID(h.DB, id)
@@ -221,34 +237,31 @@ func (h *AdminHandler) NotifySubscribers(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	subs, err := db.GetConfirmedSubscriberEmails(h.DB)
-	if err != nil {
+	if !h.Mailer.Enabled() {
+		adminFlash(w, r, "Email is not configured, so nobody was notified")
+		return
+	}
+
+	sent, failed, err := notify.Subscribers(h.DB, h.Mailer, h.BaseURL, event)
+	switch {
+	case err != nil:
+		slog.Error("Failed to read the subscriber list for a manual notification",
+			"event_id", event.ID, "error", err)
 		http.Error(w, "Failed to get subscribers", http.StatusInternalServerError)
-		return
+	case sent == 0 && failed == 0:
+		adminFlash(w, r, "No confirmed subscribers to notify")
+	case failed > 0:
+		adminFlash(w, r, fmt.Sprintf("Notified %d subscribers, %d failed (see server logs)", sent, failed))
+	default:
+		adminFlash(w, r, fmt.Sprintf("Notified %d subscribers", sent))
 	}
+}
 
-	if len(subs) == 0 {
-		http.Redirect(w, r, "/admin?flash=No+subscribers+to+notify", http.StatusSeeOther)
-		return
-	}
-
-	subject := fmt.Sprintf("New Event: %s", event.Title)
-
-	// Send each subscriber a personalized email with their unsubscribe token
-	var errCount int
-	for _, sub := range subs {
-		body := h.renderNotificationEmail(event, sub.Token)
-		if err := h.Mailer.Send(sub.Email, subject, body); err != nil {
-			errCount++
-		}
-	}
-
-	if errCount > 0 {
-		http.Redirect(w, r, fmt.Sprintf("/admin?flash=Sent+with+%d+errors", errCount), http.StatusSeeOther)
-		return
-	}
-
-	http.Redirect(w, r, fmt.Sprintf("/admin?flash=Notified+%d+subscribers", len(subs)), http.StatusSeeOther)
+// adminFlash redirects back to the dashboard with msg as its flash. Query-escaped
+// rather than hand-written with "+" separators, because these messages carry
+// punctuation now.
+func adminFlash(w http.ResponseWriter, r *http.Request, msg string) {
+	http.Redirect(w, r, "/admin?flash="+url.QueryEscape(msg), http.StatusSeeOther)
 }
 
 // POST /admin/subscriptions
@@ -449,28 +462,6 @@ func (h *AdminHandler) AcceptInvite(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/admin/login?flash=Password+set!+You+can+now+log+in.", http.StatusSeeOther)
 }
 
-func (h *AdminHandler) renderNotificationEmail(event *db.Event, unsubscribeToken string) string {
-	loc := event.Location
-	if event.LocationURL != "" {
-		loc = fmt.Sprintf(`<a href="%s">%s</a>`, event.LocationURL, event.Location)
-	}
-	athens, _ := time.LoadLocation("Europe/Athens")
-	dateStr := event.Date.In(athens).Format("Monday, 2 January 2006 · 15:04")
-	return fmt.Sprintf(`
-		<div style="font-family:sans-serif;max-width:600px;margin:0 auto;background:#1a1a2e;color:#e0e0e0;padding:24px;border-radius:8px;">
-			<h1 style="color:#4ecca3;">%s</h1>
-			<p><strong>Format:</strong> %s</p>
-			<p><strong>Date:</strong> %s</p>
-			<p><strong>Location:</strong> %s</p>
-			<p><strong>Entry:</strong> %s</p>
-			<p>%s</p>
-			<hr style="border-color:#333;">
-			<p style="font-size:12px;color:#888;">You're receiving this because you subscribed to The Deranged Hermits event notifications.
-			<a href="%s/unsubscribe?token=%s" style="color:#4ecca3;">Unsubscribe</a></p>
-		</div>
-	`, event.Title, event.Format, dateStr, loc, event.EntryFee, event.Description, h.BaseURL, unsubscribeToken)
-}
-
 func parseEventForm(r *http.Request) (*db.Event, error) {
 	title := strings.TrimSpace(r.FormValue("title"))
 	if title == "" {
@@ -516,13 +507,29 @@ func parseEventForm(r *http.Request) (*db.Event, error) {
 		return nil, fmt.Errorf("invalid date: %w", err)
 	}
 
+	// An unchecked checkbox submits nothing at all, so absence means off.
+	notifyEnabled := r.FormValue("notify_enabled") == "1"
+
+	// Parsed even when the box is unticked, so the admin's chosen lead time
+	// survives turning announcements off and back on again.
+	daysBefore := defaultNotifyDaysBefore
+	if v := strings.TrimSpace(r.FormValue("notify_days_before")); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 0 || n > 365 {
+			return nil, fmt.Errorf("notification lead time must be a whole number of days from 0 to 365")
+		}
+		daysBefore = n
+	}
+
 	return &db.Event{
-		Title:       title,
-		Format:      format,
-		Description: description,
-		Date:        date,
-		Location:    location,
-		LocationURL: locationURL,
-		EntryFee:    entryFee,
+		Title:            title,
+		Format:           format,
+		Description:      description,
+		Date:             date,
+		Location:         location,
+		LocationURL:      locationURL,
+		EntryFee:         entryFee,
+		NotifyEnabled:    notifyEnabled,
+		NotifyDaysBefore: daysBefore,
 	}, nil
 }

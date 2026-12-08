@@ -23,8 +23,6 @@ jobs:
           --health-interval 5s
           --health-timeout 3s
           --health-retries 10
-        volumes:
-          - ${{ github.workspace }}/migrations/001_init.sql:/docker-entrypoint-initdb.d/001_init.sql
 
     steps:
       - uses: actions/checkout@v4
@@ -40,6 +38,16 @@ jobs:
             pg_isready -h localhost -U hermits_test && break
             sleep 1
           done
+
+      # Not a docker-entrypoint-initdb.d volume mount: service containers start
+      # before actions/checkout runs, so ${{ github.workspace }}/migrations does
+      # not exist yet at mount time and Docker would create an empty directory
+      # there, leaving the database with no schema at all. The idempotent
+      # migrations (002, 003) are applied by TestMain.
+      - name: Apply base schema
+        env:
+          PGPASSWORD: hermits_test
+        run: psql -h localhost -U hermits_test -d hermits_test -v ON_ERROR_STOP=1 -f migrations/001_init.sql
 
       - name: Run tests
         env:

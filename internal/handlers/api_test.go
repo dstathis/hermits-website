@@ -231,7 +231,7 @@ func TestAPIListSubscribers(t *testing.T) {
 	cleanAll(t)
 	router, _ := newAPIRouter()
 
-	db.CreateSubscriber(testDB, "api-sub@example.com", "API Sub")
+	db.UpsertSubscriber(testDB, "api-sub@example.com", "API Sub", 0)
 
 	req := apiRequest(http.MethodGet, "/api/subscribers", "")
 	rec := httptest.NewRecorder()

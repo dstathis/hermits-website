@@ -11,6 +11,8 @@ import (
 	"time"
 
 	_ "github.com/lib/pq"
+
+	"github.com/derangedhermits/website/internal/db"
 )
 
 var testDB *sql.DB
@@ -37,6 +39,13 @@ func TestMain(m *testing.M) {
 
 		if err := testDB.Ping(); err != nil {
 			log.Fatalf("Failed to connect to test database: %v", err)
+		}
+
+		// The container's initdb mounts only ever apply 001_init.sql reliably,
+		// so apply the idempotent migrations here rather than depending on how
+		// any particular compose file or CI service happens to be wired.
+		if err := db.ApplyIdempotentMigrations(testDB, filepath.Join("..", "..", "migrations")); err != nil {
+			log.Fatalf("Failed to migrate the test database: %v", err)
 		}
 	} else {
 		fmt.Println("TEST_DATABASE_URL not set; database-backed tests will be skipped (run `make test`)")

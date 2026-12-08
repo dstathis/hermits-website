@@ -38,6 +38,13 @@ func TestMain(m *testing.M) {
 		if err := testDB.Ping(); err != nil {
 			log.Fatalf("Failed to connect to test database: %v", err)
 		}
+
+		// The container's initdb mounts only ever apply 001_init.sql reliably,
+		// so apply the idempotent migrations here rather than depending on how
+		// any particular compose file or CI service happens to be wired.
+		if err := ApplyIdempotentMigrations(testDB, filepath.Join("..", "..", "migrations")); err != nil {
+			log.Fatalf("Failed to migrate the test database: %v", err)
+		}
 	} else {
 		fmt.Println("TEST_DATABASE_URL not set; database-backed tests will be skipped (run `make test`)")
 	}
@@ -238,17 +245,36 @@ func TestGetAllEvents(t *testing.T) {
 
 // --- Subscribers ---
 
-func TestCreateSubscriber(t *testing.T) {
+// pendingSub creates an unconfirmed subscriber. A zero cooldown means the
+// upsert will always resend, which is what tests want.
+func pendingSub(t *testing.T, email, name string) *Subscriber {
+	t.Helper()
+	sub, result, err := UpsertSubscriber(testDB, email, name, 0)
+	if err != nil {
+		t.Fatalf("UpsertSubscriber(%s): %v", email, err)
+	}
+	if result != SubscribeConfirmationDue {
+		t.Fatalf("UpsertSubscriber(%s) gave result %d, want SubscribeConfirmationDue", email, result)
+	}
+	return sub
+}
+
+// subscriberExists reports whether any row still carries this token, which is
+// what distinguishes a hard delete from the old confirmed=false flag.
+func subscriberExists(t *testing.T, token string) bool {
+	t.Helper()
+	var n int
+	if err := testDB.QueryRow(`SELECT count(*) FROM subscribers WHERE token = $1`, token).Scan(&n); err != nil {
+		t.Fatalf("count subscribers: %v", err)
+	}
+	return n > 0
+}
+
+func TestUpsertSubscriber_NewEmail(t *testing.T) {
 	requireDB(t)
 	cleanTable(t, "subscribers")
 
-	sub, err := CreateSubscriber(testDB, "test@example.com", "Test User")
-	if err != nil {
-		t.Fatalf("CreateSubscriber: %v", err)
-	}
-	if sub == nil {
-		t.Fatal("expected subscriber to be returned")
-	}
+	sub := pendingSub(t, "test@example.com", "Test User")
 	if sub.Email != "test@example.com" {
 		t.Errorf("expected email %q, got %q", "test@example.com", sub.Email)
 	}
@@ -258,19 +284,122 @@ func TestCreateSubscriber(t *testing.T) {
 	if sub.Token == "" {
 		t.Error("expected subscriber token to be set")
 	}
+	if !sub.ConfirmationSentAt.Valid {
+		t.Error("expected confirmation_sent_at to be stamped on insert")
+	}
 }
 
-func TestCreateSubscriber_Duplicate(t *testing.T) {
+// The bug this replaced: a second signup for a pending address returned "already
+// exists" and sent nothing, so anyone whose first confirmation email went astray
+// was stuck off the list permanently.
+func TestUpsertSubscriber_ResendsToPendingAfterCooldown(t *testing.T) {
 	requireDB(t)
 	cleanTable(t, "subscribers")
 
-	CreateSubscriber(testDB, "dupe@example.com", "First")
-	sub, err := CreateSubscriber(testDB, "dupe@example.com", "Second")
+	first := pendingSub(t, "pending@example.com", "")
+	backdateConfirmation(t, first.ID, 20*time.Minute)
+
+	second, result, err := UpsertSubscriber(testDB, "pending@example.com", "", 15*time.Minute)
 	if err != nil {
-		t.Fatalf("expected no error for duplicate, got: %v", err)
+		t.Fatalf("UpsertSubscriber: %v", err)
 	}
-	if sub != nil {
-		t.Error("expected nil return for duplicate email")
+	if result != SubscribeConfirmationDue {
+		t.Errorf("got result %d, want SubscribeConfirmationDue", result)
+	}
+	// Not rotated: the link from the earlier attempt must keep working.
+	if second.Token != first.Token {
+		t.Error("token was rotated on resend; older confirmation links would break")
+	}
+}
+
+func TestUpsertSubscriber_ThrottlesRepeatRequest(t *testing.T) {
+	requireDB(t)
+	cleanTable(t, "subscribers")
+
+	pendingSub(t, "pending@example.com", "")
+
+	_, result, err := UpsertSubscriber(testDB, "pending@example.com", "", 15*time.Minute)
+	if err != nil {
+		t.Fatalf("UpsertSubscriber: %v", err)
+	}
+	if result != SubscribeConfirmationThrottled {
+		t.Errorf("got result %d, want SubscribeConfirmationThrottled", result)
+	}
+}
+
+// Rows that predate migration 004 have a NULL confirmation_sent_at. They must be
+// immediately resendable, since that is the population currently stuck.
+func TestUpsertSubscriber_NullConfirmationSentAtIsResendable(t *testing.T) {
+	requireDB(t)
+	cleanTable(t, "subscribers")
+
+	sub := pendingSub(t, "legacy@example.com", "")
+	if _, err := testDB.Exec(`UPDATE subscribers SET confirmation_sent_at = NULL WHERE id = $1`, sub.ID); err != nil {
+		t.Fatalf("clear confirmation_sent_at: %v", err)
+	}
+
+	_, result, err := UpsertSubscriber(testDB, "legacy@example.com", "", 15*time.Minute)
+	if err != nil {
+		t.Fatalf("UpsertSubscriber: %v", err)
+	}
+	if result != SubscribeConfirmationDue {
+		t.Errorf("got result %d, want SubscribeConfirmationDue", result)
+	}
+}
+
+func TestUpsertSubscriber_AlreadyConfirmed(t *testing.T) {
+	requireDB(t)
+	cleanTable(t, "subscribers")
+
+	sub := pendingSub(t, "member@example.com", "")
+	if err := ConfirmSubscriber(testDB, sub.Token); err != nil {
+		t.Fatalf("ConfirmSubscriber: %v", err)
+	}
+
+	_, result, err := UpsertSubscriber(testDB, "member@example.com", "", 0)
+	if err != nil {
+		t.Fatalf("UpsertSubscriber: %v", err)
+	}
+	if result != SubscribeAlreadyConfirmed {
+		t.Errorf("got result %d, want SubscribeAlreadyConfirmed", result)
+	}
+}
+
+func TestUpsertSubscriber_NameHandlingOnResend(t *testing.T) {
+	requireDB(t)
+	cleanTable(t, "subscribers")
+
+	// A blank name gets filled in by a later attempt that supplies one...
+	blank := pendingSub(t, "blank@example.com", "")
+	filled, _, err := UpsertSubscriber(testDB, "blank@example.com", "Later Name", 0)
+	if err != nil {
+		t.Fatalf("UpsertSubscriber: %v", err)
+	}
+	if filled.Name != "Later Name" {
+		t.Errorf("got name %q, want the newly supplied one", filled.Name)
+	}
+	_ = blank
+
+	// ...but an existing name is never overwritten.
+	pendingSub(t, "named@example.com", "Original")
+	again, _, err := UpsertSubscriber(testDB, "named@example.com", "Replacement", 0)
+	if err != nil {
+		t.Fatalf("UpsertSubscriber: %v", err)
+	}
+	if again.Name != "Original" {
+		t.Errorf("got name %q, want the original to be preserved", again.Name)
+	}
+}
+
+// backdateConfirmation moves a row's confirmation_sent_at into the past so a
+// cooldown can be tested without sleeping.
+func backdateConfirmation(t *testing.T, id string, d time.Duration) {
+	t.Helper()
+	_, err := testDB.Exec(
+		`UPDATE subscribers SET confirmation_sent_at = now() - make_interval(secs => $2) WHERE id = $1`,
+		id, d.Seconds())
+	if err != nil {
+		t.Fatalf("backdate confirmation_sent_at: %v", err)
 	}
 }
 
@@ -278,7 +407,7 @@ func TestConfirmSubscriber(t *testing.T) {
 	requireDB(t)
 	cleanTable(t, "subscribers")
 
-	sub, _ := CreateSubscriber(testDB, "confirm@example.com", "")
+	sub := pendingSub(t, "confirm@example.com", "")
 	if err := ConfirmSubscriber(testDB, sub.Token); err != nil {
 		t.Fatalf("ConfirmSubscriber: %v", err)
 	}
@@ -293,19 +422,92 @@ func TestUnsubscribeByToken(t *testing.T) {
 	requireDB(t)
 	cleanTable(t, "subscribers")
 
-	sub, _ := CreateSubscriber(testDB, "unsub@example.com", "")
-	ConfirmSubscriber(testDB, sub.Token)
+	sub := pendingSub(t, "unsub@example.com", "")
+	if err := ConfirmSubscriber(testDB, sub.Token); err != nil {
+		t.Fatalf("ConfirmSubscriber: %v", err)
+	}
 
 	if err := UnsubscribeByToken(testDB, sub.Token); err != nil {
 		t.Fatalf("UnsubscribeByToken: %v", err)
 	}
 
-	// Verify the subscriber is now unconfirmed
-	subs, _ := GetConfirmedSubscriberEmails(testDB)
-	for _, s := range subs {
-		if s.Email == "unsub@example.com" {
-			t.Error("expected subscriber to be unconfirmed after unsubscribe")
-		}
+	// The row must be gone, not merely flagged unconfirmed. Asserting only
+	// absence from GetConfirmedSubscriberEmails would pass either way.
+	if subscriberExists(t, sub.Token) {
+		t.Error("the subscriber row survived unsubscribe")
+	}
+}
+
+// Unsubscribe is deliberately not idempotent: the row is gone, so there is
+// nothing left to match and the handler turns this into a 404.
+func TestUnsubscribeByToken_SecondCallFails(t *testing.T) {
+	requireDB(t)
+	cleanTable(t, "subscribers")
+
+	sub := pendingSub(t, "twice@example.com", "")
+	if err := UnsubscribeByToken(testDB, sub.Token); err != nil {
+		t.Fatalf("first UnsubscribeByToken: %v", err)
+	}
+	if err := UnsubscribeByToken(testDB, sub.Token); err != sql.ErrNoRows {
+		t.Errorf("second call gave %v, want sql.ErrNoRows", err)
+	}
+}
+
+// The dead end the hard delete fixes: a soft-deleted row kept holding the UNIQUE
+// email, so the form told the person they were already subscribed and sent
+// nothing, forever.
+func TestUnsubscribeThenResubscribe(t *testing.T) {
+	requireDB(t)
+	cleanTable(t, "subscribers")
+
+	first := pendingSub(t, "returning@example.com", "")
+	if err := ConfirmSubscriber(testDB, first.Token); err != nil {
+		t.Fatalf("ConfirmSubscriber: %v", err)
+	}
+	if err := UnsubscribeByToken(testDB, first.Token); err != nil {
+		t.Fatalf("UnsubscribeByToken: %v", err)
+	}
+
+	second, result, err := UpsertSubscriber(testDB, "returning@example.com", "", 15*time.Minute)
+	if err != nil {
+		t.Fatalf("UpsertSubscriber: %v", err)
+	}
+	if result != SubscribeConfirmationDue {
+		t.Fatalf("got result %d, want SubscribeConfirmationDue after unsubscribing", result)
+	}
+	// A brand new row, so a brand new token.
+	if second.Token == first.Token {
+		t.Error("re-subscribing reused the old token; expected a fresh row")
+	}
+	if second.Confirmed {
+		t.Error("re-subscribing should require confirmation again")
+	}
+}
+
+// A soft delete reset confirmed to false, which left the ORIGINAL signup email's
+// confirmation link live — clicking it silently resurrected a subscription the
+// person had cancelled on purpose.
+func TestUnsubscribeInvalidatesTheConfirmationLink(t *testing.T) {
+	requireDB(t)
+	cleanTable(t, "subscribers")
+
+	sub := pendingSub(t, "resurrect@example.com", "")
+	if err := ConfirmSubscriber(testDB, sub.Token); err != nil {
+		t.Fatalf("ConfirmSubscriber: %v", err)
+	}
+	if err := UnsubscribeByToken(testDB, sub.Token); err != nil {
+		t.Fatalf("UnsubscribeByToken: %v", err)
+	}
+
+	if err := ConfirmSubscriber(testDB, sub.Token); err != sql.ErrNoRows {
+		t.Errorf("the old confirmation token still works (%v); it must not resurrect the subscription", err)
+	}
+	confirmed, err := GetConfirmedSubscriberEmails(testDB)
+	if err != nil {
+		t.Fatalf("GetConfirmedSubscriberEmails: %v", err)
+	}
+	if len(confirmed) != 0 {
+		t.Errorf("got %d confirmed subscribers, want none", len(confirmed))
 	}
 }
 
@@ -320,8 +522,8 @@ func TestGetConfirmedSubscriberEmails(t *testing.T) {
 	requireDB(t)
 	cleanTable(t, "subscribers")
 
-	sub1, _ := CreateSubscriber(testDB, "a@example.com", "A")
-	CreateSubscriber(testDB, "b@example.com", "B") // unconfirmed
+	sub1 := pendingSub(t, "a@example.com", "A")
+	pendingSub(t, "b@example.com", "B") // unconfirmed
 	ConfirmSubscriber(testDB, sub1.Token)
 
 	subs, err := GetConfirmedSubscriberEmails(testDB)
@@ -340,8 +542,8 @@ func TestGetAllSubscribers(t *testing.T) {
 	requireDB(t)
 	cleanTable(t, "subscribers")
 
-	CreateSubscriber(testDB, "x@example.com", "X")
-	CreateSubscriber(testDB, "y@example.com", "Y")
+	pendingSub(t, "x@example.com", "X")
+	pendingSub(t, "y@example.com", "Y")
 
 	all, err := GetAllSubscribers(testDB)
 	if err != nil {
@@ -356,7 +558,7 @@ func TestDeleteSubscriber(t *testing.T) {
 	requireDB(t)
 	cleanTable(t, "subscribers")
 
-	sub, _ := CreateSubscriber(testDB, "delete@example.com", "")
+	sub := pendingSub(t, "delete@example.com", "")
 	if err := DeleteSubscriber(testDB, sub.ID); err != nil {
 		t.Fatalf("DeleteSubscriber: %v", err)
 	}
@@ -704,14 +906,217 @@ func TestSubscriptionsEnabled_CorruptValue(t *testing.T) {
 func TestApplySchemaFile_Idempotent(t *testing.T) {
 	requireDB(t)
 
-	path := filepath.Join("..", "..", "migrations", "002_settings.sql")
+	// Every migration the server re-applies on boot, twice: a single
+	// non-idempotent statement in any of them would break every redeploy.
+	// Driven off the real list so a new migration is covered automatically.
+	dir := filepath.Join("..", "..", "migrations")
 	for i := 0; i < 2; i++ {
-		if err := ApplySchemaFile(testDB, path); err != nil {
-			t.Fatalf("ApplySchemaFile (run %d): %v", i+1, err)
+		if err := ApplyIdempotentMigrations(testDB, dir); err != nil {
+			t.Fatalf("ApplyIdempotentMigrations (run %d): %v", i+1, err)
 		}
+	}
+	if len(IdempotentMigrations) < 3 {
+		t.Errorf("IdempotentMigrations has %d entries; expected the list to grow, not shrink", len(IdempotentMigrations))
 	}
 
 	if err := ApplySchemaFile(testDB, filepath.Join("..", "..", "migrations", "nope.sql")); err == nil {
 		t.Error("expected an error for a missing schema file")
+	}
+}
+
+// --- scheduled event announcements ---
+
+// athensEvent builds an event at 16:00 Athens on the given local date, which is
+// what the admin form produces, and arms it with the given lead time.
+func athensEvent(t *testing.T, title string, y int, mo time.Month, d, daysBefore int) *Event {
+	t.Helper()
+	athens, err := time.LoadLocation("Europe/Athens")
+	if err != nil {
+		t.Fatalf("LoadLocation: %v", err)
+	}
+	e := &Event{
+		Title:            title,
+		Date:             time.Date(y, mo, d, 16, 0, 0, 0, athens),
+		NotifyEnabled:    true,
+		NotifyDaysBefore: daysBefore,
+	}
+	if err := CreateEvent(testDB, e); err != nil {
+		t.Fatalf("CreateEvent: %v", err)
+	}
+	return e
+}
+
+// athensTime is a wall-clock instant in Athens, for driving the claim query's
+// notion of "now".
+func athensTime(t *testing.T, y int, mo time.Month, d, h, m int) time.Time {
+	t.Helper()
+	athens, err := time.LoadLocation("Europe/Athens")
+	if err != nil {
+		t.Fatalf("LoadLocation: %v", err)
+	}
+	return time.Date(y, mo, d, h, m, 0, 0, athens)
+}
+
+func TestEventNotifyFieldsRoundTrip(t *testing.T) {
+	requireDB(t)
+	cleanTable(t, "events")
+
+	e := athensEvent(t, "Legacy Night", 2027, time.March, 20, 3)
+
+	got, err := GetEventByID(testDB, e.ID)
+	if err != nil || got == nil {
+		t.Fatalf("GetEventByID: %v", err)
+	}
+	if !got.NotifyEnabled || got.NotifyDaysBefore != 3 {
+		t.Errorf("got enabled=%v days=%d, want true/3", got.NotifyEnabled, got.NotifyDaysBefore)
+	}
+	if got.NotifiedAt.Valid {
+		t.Error("a new event should start with notified_at NULL")
+	}
+}
+
+// An edit must not re-arm an announcement that already went out, or every
+// typo fix would mail the whole list again.
+func TestUpdateEventLeavesNotifiedAtAlone(t *testing.T) {
+	requireDB(t)
+	cleanTable(t, "events")
+
+	e := athensEvent(t, "Legacy Night", 2027, time.March, 20, 7)
+	claimed, err := ClaimDueEventNotifications(testDB, athensTime(t, 2027, time.March, 13, 11, 0), 11)
+	if err != nil {
+		t.Fatalf("ClaimDueEventNotifications: %v", err)
+	}
+	if len(claimed) != 1 {
+		t.Fatalf("claimed %d events, want 1", len(claimed))
+	}
+
+	e.Title = "Legacy Night (new venue)"
+	e.NotifyDaysBefore = 2
+	if err := UpdateEvent(testDB, e); err != nil {
+		t.Fatalf("UpdateEvent: %v", err)
+	}
+
+	got, err := GetEventByID(testDB, e.ID)
+	if err != nil || got == nil {
+		t.Fatalf("GetEventByID: %v", err)
+	}
+	if !got.NotifiedAt.Valid {
+		t.Error("UpdateEvent cleared notified_at; an edit must not re-arm an announcement")
+	}
+	if got.NotifyDaysBefore != 2 {
+		t.Errorf("got days=%d, want the edited 2", got.NotifyDaysBefore)
+	}
+}
+
+func TestClaimDueEventNotificationsRespectsSendHour(t *testing.T) {
+	requireDB(t)
+	cleanTable(t, "events")
+
+	// Event on 20 March with a 7-day lead: due at 11:00 Athens on 13 March.
+	athensEvent(t, "Legacy Night", 2027, time.March, 20, 7)
+
+	tooEarly, err := ClaimDueEventNotifications(testDB, athensTime(t, 2027, time.March, 13, 9, 0), 11)
+	if err != nil {
+		t.Fatalf("ClaimDueEventNotifications: %v", err)
+	}
+	if len(tooEarly) != 0 {
+		t.Errorf("claimed %d events at 09:00, want none before the send hour", len(tooEarly))
+	}
+
+	onTime, err := ClaimDueEventNotifications(testDB, athensTime(t, 2027, time.March, 13, 11, 0), 11)
+	if err != nil {
+		t.Fatalf("ClaimDueEventNotifications: %v", err)
+	}
+	if len(onTime) != 1 {
+		t.Fatalf("claimed %d events at 11:00, want 1", len(onTime))
+	}
+	if !onTime[0].NotifiedAt.Valid {
+		t.Error("a claimed event came back with notified_at NULL")
+	}
+}
+
+// The claim and the select are one statement, so a second sweep finds nothing —
+// this is what stops a restart or a second instance double-sending.
+func TestClaimDueEventNotificationsIsIdempotent(t *testing.T) {
+	requireDB(t)
+	cleanTable(t, "events")
+
+	athensEvent(t, "Legacy Night", 2027, time.March, 20, 7)
+	now := athensTime(t, 2027, time.March, 13, 11, 0)
+
+	first, err := ClaimDueEventNotifications(testDB, now, 11)
+	if err != nil {
+		t.Fatalf("ClaimDueEventNotifications: %v", err)
+	}
+	if len(first) != 1 {
+		t.Fatalf("first claim got %d events, want 1", len(first))
+	}
+
+	second, err := ClaimDueEventNotifications(testDB, now, 11)
+	if err != nil {
+		t.Fatalf("ClaimDueEventNotifications: %v", err)
+	}
+	if len(second) != 0 {
+		t.Errorf("second claim got %d events, want none", len(second))
+	}
+}
+
+// Creating an event closer than its own lead time must still announce it. The
+// alternative is the silent no-op this whole feature exists to prevent.
+func TestClaimDueEventNotificationsTreatsPassedWindowAsDue(t *testing.T) {
+	requireDB(t)
+	cleanTable(t, "events")
+
+	athensEvent(t, "Legacy Night", 2027, time.March, 20, 30)
+
+	claimed, err := ClaimDueEventNotifications(testDB, athensTime(t, 2027, time.March, 18, 11, 0), 11)
+	if err != nil {
+		t.Fatalf("ClaimDueEventNotifications: %v", err)
+	}
+	if len(claimed) != 1 {
+		t.Errorf("claimed %d events, want 1 for a window that already passed", len(claimed))
+	}
+}
+
+func TestClaimDueEventNotificationsSkipsUnarmedAndPast(t *testing.T) {
+	requireDB(t)
+	cleanTable(t, "events")
+
+	unarmed := &Event{Title: "Unarmed", Date: time.Now().Add(48 * time.Hour)}
+	if err := CreateEvent(testDB, unarmed); err != nil {
+		t.Fatalf("CreateEvent: %v", err)
+	}
+	athensEvent(t, "Already happened", 2027, time.March, 1, 7)
+
+	// After the past event's date, and well past the unarmed one's window.
+	claimed, err := ClaimDueEventNotifications(testDB, athensTime(t, 2027, time.March, 10, 11, 0), 11)
+	if err != nil {
+		t.Fatalf("ClaimDueEventNotifications: %v", err)
+	}
+	if len(claimed) != 0 {
+		t.Errorf("claimed %d events, want none", len(claimed))
+	}
+}
+
+func TestReleaseEventNotificationAllowsRetry(t *testing.T) {
+	requireDB(t)
+	cleanTable(t, "events")
+
+	e := athensEvent(t, "Legacy Night", 2027, time.March, 20, 7)
+	now := athensTime(t, 2027, time.March, 13, 11, 0)
+
+	if _, err := ClaimDueEventNotifications(testDB, now, 11); err != nil {
+		t.Fatalf("ClaimDueEventNotifications: %v", err)
+	}
+	if err := ReleaseEventNotification(testDB, e.ID); err != nil {
+		t.Fatalf("ReleaseEventNotification: %v", err)
+	}
+
+	again, err := ClaimDueEventNotifications(testDB, now, 11)
+	if err != nil {
+		t.Fatalf("ClaimDueEventNotifications: %v", err)
+	}
+	if len(again) != 1 {
+		t.Errorf("claimed %d events after a release, want 1", len(again))
 	}
 }

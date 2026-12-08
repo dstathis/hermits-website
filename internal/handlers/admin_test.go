@@ -38,6 +38,7 @@ func newAdminHandler() *AdminHandler {
 		Mailer:            mailer,
 		BaseURL:           "http://localhost",
 		SessionSecret:     "test-secret",
+		NotifyHour:        11,
 	}
 }
 
@@ -606,5 +607,216 @@ func TestAdminSetSubscriptions_UnknownValueDisables(t *testing.T) {
 	}
 	if enabled {
 		t.Error("an unrecognized enabled value must not leave signups open")
+	}
+}
+
+// --- scheduled announcement controls on the event form ---
+
+// postEventForm submits the event form through the CSRF middleware, filling in
+// the fields every event needs so a test only has to state what it cares about.
+func postEventForm(t *testing.T, h *AdminHandler, extra url.Values) *httptest.ResponseRecorder {
+	t.Helper()
+	token := getCSRFToken(t)
+
+	form := url.Values{}
+	form.Set("title", "Scheduled Event")
+	form.Set("format", "Legacy")
+	form.Set("event_date", "2027-06-01")
+	form.Set("event_time", "16:00")
+	form.Set("csrf_token", token)
+	for k, vs := range extra {
+		form[k] = vs
+	}
+
+	req := httptest.NewRequest(http.MethodPost, "/admin/events", strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.AddCookie(&http.Cookie{Name: "csrf_token", Value: token})
+	rec := httptest.NewRecorder()
+
+	middleware.CSRF("test-secret")(http.HandlerFunc(h.CreateEvent)).ServeHTTP(rec, req)
+	return rec
+}
+
+func onlyEvent(t *testing.T) db.Event {
+	t.Helper()
+	events, err := db.GetAllEvents(testDB)
+	if err != nil {
+		t.Fatalf("GetAllEvents: %v", err)
+	}
+	if len(events) != 1 {
+		t.Fatalf("got %d events, want exactly 1", len(events))
+	}
+	return events[0]
+}
+
+func TestNewEventFormArmsAnnouncementByDefault(t *testing.T) {
+	requireDB(t)
+	cleanAll(t)
+	h := newAdminHandler()
+
+	req := httptest.NewRequest(http.MethodGet, "/admin/events/new", nil)
+	rec := httptest.NewRecorder()
+	h.NewEventForm(rec, req)
+
+	body := rec.Body.String()
+	for _, want := range []string{`name="notify_enabled"`, "checked", `value="7"`, "11:00"} {
+		if !containsString(body, want) {
+			t.Errorf("new-event form is missing %q", want)
+		}
+	}
+}
+
+// The edit form must carry these fields too: parseEventForm is shared, so a form
+// that omitted them would disarm the announcement on every edit.
+func TestEditEventFormPrefillsStoredAnnouncementSettings(t *testing.T) {
+	requireDB(t)
+	cleanAll(t)
+	h := newAdminHandler()
+
+	e := &db.Event{
+		Title: "Armed", Format: "Legacy", Date: futureDate(),
+		NotifyEnabled: true, NotifyDaysBefore: 3,
+	}
+	if err := db.CreateEvent(testDB, e); err != nil {
+		t.Fatalf("CreateEvent: %v", err)
+	}
+
+	r := chi.NewRouter()
+	r.Get("/admin/events/{id}/edit", h.EditEventForm)
+
+	req := httptest.NewRequest(http.MethodGet, "/admin/events/"+e.ID+"/edit", nil)
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+
+	body := rec.Body.String()
+	for _, want := range []string{`name="notify_enabled"`, "checked", `value="3"`} {
+		if !containsString(body, want) {
+			t.Errorf("edit form is missing %q", want)
+		}
+	}
+}
+
+func TestCreateEventStoresAnnouncementSettings(t *testing.T) {
+	requireDB(t)
+	cleanAll(t)
+	h := newAdminHandler()
+
+	rec := postEventForm(t, h, url.Values{
+		"notify_enabled":     {"1"},
+		"notify_days_before": {"3"},
+	})
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("expected 303, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	got := onlyEvent(t)
+	if !got.NotifyEnabled || got.NotifyDaysBefore != 3 {
+		t.Errorf("got enabled=%v days=%d, want true/3", got.NotifyEnabled, got.NotifyDaysBefore)
+	}
+	// Announcements are scheduled, never sent at creation time.
+	if got.NotifiedAt.Valid {
+		t.Error("notified_at was set at creation; the announcement should only be armed")
+	}
+}
+
+func TestCreateEventWithoutCheckboxLeavesAnnouncementOff(t *testing.T) {
+	requireDB(t)
+	cleanAll(t)
+	h := newAdminHandler()
+
+	// An unchecked checkbox submits nothing at all.
+	rec := postEventForm(t, h, url.Values{"notify_days_before": {"7"}})
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("expected 303, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	if got := onlyEvent(t); got.NotifyEnabled {
+		t.Error("notify_enabled is true though the checkbox was not submitted")
+	}
+}
+
+func TestCreateEventRejectsBadLeadTime(t *testing.T) {
+	requireDB(t)
+	h := newAdminHandler()
+
+	for _, bad := range []string{"abc", "-1", "400", "3.5"} {
+		cleanAll(t)
+		rec := postEventForm(t, h, url.Values{
+			"notify_enabled":     {"1"},
+			"notify_days_before": {bad},
+		})
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("notify_days_before=%q: got %d, want 400", bad, rec.Code)
+		}
+	}
+}
+
+// An empty field is not an error — it falls back to the default lead time.
+func TestCreateEventDefaultsEmptyLeadTime(t *testing.T) {
+	requireDB(t)
+	cleanAll(t)
+	h := newAdminHandler()
+
+	rec := postEventForm(t, h, url.Values{
+		"notify_enabled":     {"1"},
+		"notify_days_before": {""},
+	})
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("expected 303, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	if got := onlyEvent(t); got.NotifyDaysBefore != defaultNotifyDaysBefore {
+		t.Errorf("got days=%d, want the default %d", got.NotifyDaysBefore, defaultNotifyDaysBefore)
+	}
+}
+
+// The dashboard column is how an admin answers "is this event going to be
+// announced?" — the question nobody could answer before, which is why the
+// announcement silently never happened.
+func TestAdminDashboardShowsAnnouncementState(t *testing.T) {
+	requireDB(t)
+	cleanAll(t)
+	h := newAdminHandler()
+
+	db.CreateAdminUser(testDB, "dashnotify", "pass1234", "")
+	user, _ := db.Authenticate(testDB, "dashnotify", "pass1234")
+
+	armed := &db.Event{
+		Title: "Armed", Format: "Legacy", Date: futureDate(),
+		NotifyEnabled: true, NotifyDaysBefore: 5,
+	}
+	if err := db.CreateEvent(testDB, armed); err != nil {
+		t.Fatalf("CreateEvent: %v", err)
+	}
+	unarmed := &db.Event{Title: "Unarmed", Format: "Legacy", Date: futureDate()}
+	if err := db.CreateEvent(testDB, unarmed); err != nil {
+		t.Fatalf("CreateEvent: %v", err)
+	}
+
+	handler := middleware.CSRF("test-secret")(http.HandlerFunc(h.Dashboard))
+	req := httptest.NewRequest(http.MethodGet, "/admin", nil)
+	req = req.WithContext(context.WithValue(req.Context(), middleware.UserIDKey, user.ID))
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d", rec.Code)
+	}
+	body := rec.Body.String()
+	if !containsString(body, "5d") {
+		t.Error("dashboard does not show the armed event's lead time")
+	}
+	if !containsString(body, "—") {
+		t.Error("dashboard does not mark the unarmed event")
+	}
+
+	// Once announced, the column should say so rather than still reading as pending.
+	if _, err := testDB.Exec(`UPDATE events SET notified_at = now() WHERE id = $1`, armed.ID); err != nil {
+		t.Fatalf("stamp notified_at: %v", err)
+	}
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if !containsString(rec.Body.String(), "sent") {
+		t.Error("dashboard does not show that an announced event was sent")
 	}
 }
