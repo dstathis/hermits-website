@@ -565,3 +565,170 @@ func TestSubscribe_EmptyHoneypotIsNormal(t *testing.T) {
 		t.Fatalf("an empty honeypot field must be treated as a normal signup, got %d subscribers", len(subs))
 	}
 }
+
+// TestSubscribe_Disabled is the point of the kill switch: while an admin has
+// signups paused, a POST must create nothing. The re-enabled control at the end
+// is what keeps the negative assertion load-bearing — without it, a handler
+// that never inserted anything at all would pass.
+func TestSubscribe_Disabled(t *testing.T) {
+	requireDB(t)
+	cleanAll(t)
+
+	tmpl := parsePage("home.html", "subscribe_result.html")
+	h := &SubscribeHandler{DB: testDB, Templates: tmpl, BaseURL: "http://localhost", Mailer: mail.New(&config.Config{})}
+	handler := middleware.CSRF("test-secret")(http.HandlerFunc(h.Subscribe))
+	token := getCSRFToken(t)
+
+	if err := db.SetSubscriptionsEnabled(testDB, false); err != nil {
+		t.Fatalf("SetSubscriptionsEnabled: %v", err)
+	}
+
+	form := url.Values{}
+	form.Set("email", "spammer@example.com")
+	form.Set("return_to", "/events")
+	form.Set("csrf_token", token)
+
+	req := httptest.NewRequest(http.MethodPost, "/subscribe", strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.AddCookie(&http.Cookie{Name: "csrf_token", Value: token})
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("expected 303, got %d: %s", rec.Code, rec.Body.String())
+	}
+	// Back to the submitting page, anchored at the notice that explains why.
+	if got := rec.Header().Get("Location"); got != "/events#subscribe" {
+		t.Errorf("expected Location /events#subscribe, got %q", got)
+	}
+
+	subs, err := db.GetAllSubscribers(testDB)
+	if err != nil {
+		t.Fatalf("GetAllSubscribers: %v", err)
+	}
+	if len(subs) != 0 {
+		t.Fatalf("expected no subscriber rows while signups are paused, got %d", len(subs))
+	}
+
+	// Control: the same request once signups are reopened must be stored.
+	if err := db.SetSubscriptionsEnabled(testDB, true); err != nil {
+		t.Fatalf("SetSubscriptionsEnabled: %v", err)
+	}
+
+	req = httptest.NewRequest(http.MethodPost, "/subscribe", strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.AddCookie(&http.Cookie{Name: "csrf_token", Value: token})
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("control request: expected 303, got %d: %s", rec.Code, rec.Body.String())
+	}
+	subs, err = db.GetAllSubscribers(testDB)
+	if err != nil {
+		t.Fatalf("GetAllSubscribers: %v", err)
+	}
+	if len(subs) != 1 || subs[0].Email != "spammer@example.com" {
+		t.Fatalf("expected the control signup to be stored, got %d rows", len(subs))
+	}
+}
+
+// TestSubscribe_DisabledHidesFormEverywhere checks the other half: every page
+// rendering the shared partial swaps the form for an explanation, so nobody
+// fills in a form that would be turned away. It mirrors
+// TestSubscribeFormHoneypotOnEveryPage, which guards the same
+// "one page forgot" failure for the honeypot.
+func TestSubscribe_DisabledHidesFormEverywhere(t *testing.T) {
+	requireDB(t)
+	cleanAll(t)
+
+	if err := db.SetSubscriptionsEnabled(testDB, false); err != nil {
+		t.Fatalf("SetSubscriptionsEnabled: %v", err)
+	}
+
+	sub, err := db.CreateSubscriber(testDB, "confirm-while-paused@example.com", "")
+	if err != nil {
+		t.Fatalf("CreateSubscriber: %v", err)
+	}
+
+	subH := &SubscribeHandler{
+		DB:        testDB,
+		Templates: parsePage("home.html"),
+		BaseURL:   "http://localhost",
+		Mailer:    mail.New(&config.Config{}),
+	}
+
+	cases := []struct {
+		name    string
+		path    string
+		handler http.Handler
+	}{
+		{"home", "/", http.HandlerFunc((&HomeHandler{DB: testDB, Templates: parsePage("home.html")}).ServeHTTP)},
+		{"events", "/events", http.HandlerFunc((&EventsHandler{DB: testDB, Templates: parsePage("events.html")}).List)},
+		// These two render the home layout, so they carry the form as well.
+		{"confirm", "/confirm?token=" + sub.Token, http.HandlerFunc(subH.Confirm)},
+		{"unsubscribe", "/unsubscribe?token=" + sub.Token, http.HandlerFunc(subH.Unsubscribe)},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			handler := middleware.CSRF("test-secret")(tc.handler)
+			req := httptest.NewRequest(http.MethodGet, tc.path, nil)
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+
+			if rec.Code != http.StatusOK {
+				t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+			}
+			body := rec.Body.String()
+			if !containsString(body, "temporarily paused") {
+				t.Errorf("%s should explain that subscriptions are paused", tc.path)
+			}
+			if !containsString(body, "try again later") {
+				t.Errorf("%s should tell the visitor to try again later", tc.path)
+			}
+			// The form itself has to be gone, not merely captioned.
+			if containsString(body, `action="/subscribe"`) {
+				t.Errorf("%s still renders the subscribe form while signups are paused", tc.path)
+			}
+			if containsString(body, "<no value>") {
+				t.Errorf("%s rendered <no value>; a template key is missing from its data map", tc.path)
+			}
+		})
+	}
+}
+
+// TestSubscribe_DisabledHTMXFragment pins the status code: htmx only swaps a
+// 2xx body into the page, so returning 503 here would leave the visitor with no
+// explanation at all.
+func TestSubscribe_DisabledHTMXFragment(t *testing.T) {
+	requireDB(t)
+	cleanAll(t)
+
+	if err := db.SetSubscriptionsEnabled(testDB, false); err != nil {
+		t.Fatalf("SetSubscriptionsEnabled: %v", err)
+	}
+
+	tmpl := parsePage("home.html", "subscribe_result.html")
+	h := &SubscribeHandler{DB: testDB, Templates: tmpl, BaseURL: "http://localhost", Mailer: mail.New(&config.Config{})}
+	token := getCSRFToken(t)
+
+	form := url.Values{}
+	form.Set("email", "htmx@example.com")
+	form.Set("csrf_token", token)
+
+	req := httptest.NewRequest(http.MethodPost, "/subscribe", strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("HX-Request", "true")
+	req.AddCookie(&http.Cookie{Name: "csrf_token", Value: token})
+	rec := httptest.NewRecorder()
+
+	middleware.CSRF("test-secret")(http.HandlerFunc(h.Subscribe)).ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 so htmx swaps the explanation in, got %d", rec.Code)
+	}
+	if !containsString(rec.Body.String(), "temporarily paused") {
+		t.Errorf("fragment should explain the pause, got: %s", rec.Body.String())
+	}
+}

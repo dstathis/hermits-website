@@ -36,6 +36,14 @@ func main() {
 	}
 	defer database.Close()
 
+	// Applied here, not only by the Postgres entrypoint: initdb scripts run
+	// just once, on an empty data directory, so an already-deployed database
+	// would never pick this up. The DDL is idempotent — see ApplySchemaFile.
+	if err := db.ApplySchemaFile(database, filepath.Join("migrations", "002_settings.sql")); err != nil {
+		slog.Error("Failed to apply the settings schema", "error", err)
+		os.Exit(1)
+	}
+
 	mailer := mail.New(cfg)
 
 	// Parse each page template separately with the layout to avoid
@@ -141,6 +149,7 @@ func main() {
 			r.Post("/admin/events/{id}/delete", adminH.DeleteEvent)
 			r.Post("/admin/events/{id}/notify", adminH.NotifySubscribers)
 
+			r.Post("/admin/subscriptions", adminH.SetSubscriptions)
 			r.Post("/admin/subscribers/{id}/delete", adminH.DeleteSubscriber)
 
 			r.Post("/admin/users/invite", adminH.InviteUser)

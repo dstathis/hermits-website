@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -622,5 +623,95 @@ func TestDeleteAdminUser_CascadesSessions(t *testing.T) {
 	got, _ := GetSession(testDB, session.ID)
 	if got != nil {
 		t.Error("expected session to be cascade-deleted with user")
+	}
+}
+
+// --- Settings ---
+
+func TestSubscriptionsEnabled_DefaultsToOpen(t *testing.T) {
+	requireDB(t)
+	cleanTable(t, "settings")
+
+	// No row at all is the state of every database that predates the switch,
+	// so the default has to be "signups work".
+	enabled, err := SubscriptionsEnabled(testDB)
+	if err != nil {
+		t.Fatalf("SubscriptionsEnabled: %v", err)
+	}
+	if !enabled {
+		t.Error("expected subscriptions to default to enabled when the setting has never been set")
+	}
+}
+
+func TestSetSubscriptionsEnabled(t *testing.T) {
+	requireDB(t)
+	cleanTable(t, "settings")
+
+	if err := SetSubscriptionsEnabled(testDB, false); err != nil {
+		t.Fatalf("SetSubscriptionsEnabled(false): %v", err)
+	}
+	enabled, err := SubscriptionsEnabled(testDB)
+	if err != nil {
+		t.Fatalf("SubscriptionsEnabled: %v", err)
+	}
+	if enabled {
+		t.Error("expected subscriptions to be disabled after SetSubscriptionsEnabled(false)")
+	}
+
+	// The upsert has to update in place, not fail on the existing primary key.
+	if err := SetSubscriptionsEnabled(testDB, true); err != nil {
+		t.Fatalf("SetSubscriptionsEnabled(true): %v", err)
+	}
+	enabled, err = SubscriptionsEnabled(testDB)
+	if err != nil {
+		t.Fatalf("SubscriptionsEnabled: %v", err)
+	}
+	if !enabled {
+		t.Error("expected subscriptions to be enabled again")
+	}
+
+	var count int
+	if err := testDB.QueryRow(`SELECT count(*) FROM settings WHERE key = 'subscriptions_enabled'`).Scan(&count); err != nil {
+		t.Fatalf("count settings rows: %v", err)
+	}
+	if count != 1 {
+		t.Errorf("expected the setting to occupy exactly 1 row, got %d", count)
+	}
+}
+
+// TestSubscriptionsEnabled_CorruptValue pins the fail-closed choice: a value we
+// can't parse is reported as an error rather than quietly treated as "open",
+// which would reopen signups the admin meant to stop.
+func TestSubscriptionsEnabled_CorruptValue(t *testing.T) {
+	requireDB(t)
+	cleanTable(t, "settings")
+
+	if _, err := testDB.Exec(`INSERT INTO settings (key, value) VALUES ('subscriptions_enabled', 'maybe')`); err != nil {
+		t.Fatalf("insert corrupt value: %v", err)
+	}
+
+	enabled, err := SubscriptionsEnabled(testDB)
+	if err == nil {
+		t.Error("expected an error for an unparseable setting value")
+	}
+	if enabled {
+		t.Error("an unparseable value must not report subscriptions as enabled")
+	}
+}
+
+// TestApplySchemaFile_Idempotent covers the reason the migration uses
+// CREATE TABLE IF NOT EXISTS: the server runs it on every boot.
+func TestApplySchemaFile_Idempotent(t *testing.T) {
+	requireDB(t)
+
+	path := filepath.Join("..", "..", "migrations", "002_settings.sql")
+	for i := 0; i < 2; i++ {
+		if err := ApplySchemaFile(testDB, path); err != nil {
+			t.Fatalf("ApplySchemaFile (run %d): %v", i+1, err)
+		}
+	}
+
+	if err := ApplySchemaFile(testDB, filepath.Join("..", "..", "migrations", "nope.sql")); err == nil {
+		t.Error("expected an error for a missing schema file")
 	}
 }

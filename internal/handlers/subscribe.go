@@ -29,6 +29,19 @@ func (h *SubscribeHandler) Subscribe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Checked before the honeypot: when signups are closed nothing is stored
+	// either way, so the cheapest check goes first.
+	enabled, err := db.SubscriptionsEnabled(h.DB)
+	if err != nil {
+		slog.Error("Failed to read the subscriptions setting", "error", err)
+		http.Error(w, "Internal server error", http.StatusInternalServerError)
+		return
+	}
+	if !enabled {
+		h.respondClosed(w, r)
+		return
+	}
+
 	// Honeypot: this field is hidden from real users via CSS, so a human never
 	// fills it. Bots fill every field they find. If it's non-empty, silently
 	// pretend the subscription succeeded — no row created, no email sent — so
@@ -108,7 +121,41 @@ func (h *SubscribeHandler) respondSuccess(w http.ResponseWriter, r *http.Request
 
 	// Otherwise redirect back to the page that was submitted from, with a query
 	// param the page handlers turn into a success flash.
-	http.Redirect(w, r, subscribeRedirectTarget(r), http.StatusSeeOther)
+	http.Redirect(w, r, subscribeRedirectTarget(r, "?subscribed=1"), http.StatusSeeOther)
+}
+
+// respondClosed renders the "signups are paused" outcome for a submission that
+// arrives while an admin has subscriptions switched off — a stale tab, a cached
+// page, or a direct POST. Visitors are told to try again later rather than
+// given a silent failure.
+func (h *SubscribeHandler) respondClosed(w http.ResponseWriter, r *http.Request) {
+	if r.Header.Get("HX-Request") == "true" {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		// 200 rather than 503: htmx only swaps a 2xx body into the page, so an
+		// error status would leave the visitor with no explanation at all.
+		data := map[string]interface{}{"SubscriptionsClosed": true}
+		if err := h.Templates.ExecuteTemplate(w, "subscribe_result", data); err != nil {
+			slog.Error("Failed to render subscribe result fragment", "error", err)
+		}
+		return
+	}
+
+	// Back to the page that was submitted from, anchored at the subscribe
+	// section so the visitor lands on the notice instead of the top of the page.
+	http.Redirect(w, r, subscribeRedirectTarget(r, subscribeAnchor), http.StatusSeeOther)
+}
+
+// subscriptionsClosed reports whether the shared form partial should render the
+// "paused" notice in place of the form. Errors resolve to *not* closed so a
+// transient database problem doesn't make the site look shut down; POST
+// /subscribe reads the setting itself and is the authority on what is accepted.
+func subscriptionsClosed(database *sql.DB) bool {
+	enabled, err := db.SubscriptionsEnabled(database)
+	if err != nil {
+		slog.Error("Failed to read the subscriptions setting", "error", err)
+		return false
+	}
+	return !enabled
 }
 
 // subscribeReturnPaths is the allowlist of pages that render the subscribe
@@ -119,11 +166,17 @@ var subscribeReturnPaths = map[string]bool{
 	"/events": true,
 }
 
-func subscribeRedirectTarget(r *http.Request) string {
+// subscribeAnchor is the id of the subscribe section in the shared form
+// partial, used to scroll a redirected visitor to the outcome.
+const subscribeAnchor = "#subscribe"
+
+// subscribeRedirectTarget resolves the form's return_to against the allowlist
+// and appends suffix — a query string or a fragment — to the result.
+func subscribeRedirectTarget(r *http.Request, suffix string) string {
 	if p := r.FormValue("return_to"); subscribeReturnPaths[p] {
-		return p + "?subscribed=1"
+		return p + suffix
 	}
-	return "/?subscribed=1"
+	return "/" + suffix
 }
 
 func (h *SubscribeHandler) Confirm(w http.ResponseWriter, r *http.Request) {
@@ -139,8 +192,9 @@ func (h *SubscribeHandler) Confirm(w http.ResponseWriter, r *http.Request) {
 	// partial, which this page renders too; without them it emits "<no value>"
 	// and its form has no CSRF token.
 	data := map[string]interface{}{
-		"CSRFField":         middleware.CSRFTemplateField(r),
-		"SubscribeReturnTo": "/",
+		"CSRFField":           middleware.CSRFTemplateField(r),
+		"SubscribeReturnTo":   "/",
+		"SubscriptionsClosed": subscriptionsClosed(h.DB),
 	}
 	if err != nil {
 		data["ConfirmError"] = true
@@ -166,9 +220,10 @@ func (h *SubscribeHandler) Unsubscribe(w http.ResponseWriter, r *http.Request) {
 	}
 
 	data := map[string]interface{}{
-		"Unsubscribed":      true,
-		"CSRFField":         middleware.CSRFTemplateField(r),
-		"SubscribeReturnTo": "/",
+		"Unsubscribed":        true,
+		"CSRFField":           middleware.CSRFTemplateField(r),
+		"SubscribeReturnTo":   "/",
+		"SubscriptionsClosed": subscriptionsClosed(h.DB),
 	}
 
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")

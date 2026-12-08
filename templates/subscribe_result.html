@@ -1,5 +1,8 @@
 {{define "subscribe_result"}}
-{{if .AlreadyExists}}
+{{if .SubscriptionsClosed}}
+<p class="flash flash-info">New subscriptions are temporarily paused. Please try again later — sorry for the
+    inconvenience!</p>
+{{else if .AlreadyExists}}
 <p class="flash flash-info">You're already subscribed! Check your email if you haven't confirmed yet.</p>
 {{else if .Success}}
 <p class="flash flash-success">📧 Check your inbox! We've sent you a confirmation email.</p>

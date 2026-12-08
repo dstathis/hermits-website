@@ -507,3 +507,104 @@ func TestAdminDashboardHasCopyButton(t *testing.T) {
 		t.Errorf("expected dashboard to contain copy link %q", expectedLink)
 	}
 }
+
+// TestAdminSetSubscriptions walks the switch in both directions, and checks the
+// dashboard offers the opposite action each time — the button is the only way
+// in, so a state the panel can't get out of would be a lockout.
+func TestAdminSetSubscriptions(t *testing.T) {
+	requireDB(t)
+	cleanAll(t)
+	h := newAdminHandler()
+
+	db.CreateAdminUser(testDB, "switchuser", "pass1234", "")
+	user, _ := db.Authenticate(testDB, "switchuser", "pass1234")
+	token := getCSRFToken(t)
+
+	post := func(t *testing.T, enabled string) {
+		t.Helper()
+		form := url.Values{}
+		form.Set("enabled", enabled)
+		form.Set("csrf_token", token)
+
+		req := httptest.NewRequest(http.MethodPost, "/admin/subscriptions", strings.NewReader(form.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.AddCookie(&http.Cookie{Name: "csrf_token", Value: token})
+		req = req.WithContext(context.WithValue(req.Context(), middleware.UserIDKey, user.ID))
+		rec := httptest.NewRecorder()
+
+		middleware.CSRF("test-secret")(http.HandlerFunc(h.SetSubscriptions)).ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusSeeOther {
+			t.Fatalf("enabled=%s: expected 303, got %d: %s", enabled, rec.Code, rec.Body.String())
+		}
+	}
+
+	dashboard := func(t *testing.T) string {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "/admin", nil)
+		req = req.WithContext(context.WithValue(req.Context(), middleware.UserIDKey, user.ID))
+		rec := httptest.NewRecorder()
+		middleware.CSRF("test-secret")(http.HandlerFunc(h.Dashboard)).ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("dashboard: expected 200, got %d: %s", rec.Code, rec.Body.String())
+		}
+		return rec.Body.String()
+	}
+
+	if body := dashboard(t); !strings.Contains(body, "Disable Subscriptions") {
+		t.Error("dashboard should offer to disable subscriptions while signups are open")
+	}
+
+	post(t, "false")
+	enabled, err := db.SubscriptionsEnabled(testDB)
+	if err != nil {
+		t.Fatalf("SubscriptionsEnabled: %v", err)
+	}
+	if enabled {
+		t.Error("expected subscriptions to be disabled after posting enabled=false")
+	}
+	if body := dashboard(t); !strings.Contains(body, "Enable Subscriptions") {
+		t.Error("dashboard must offer to re-enable subscriptions, or the switch is one-way")
+	}
+
+	post(t, "true")
+	enabled, err = db.SubscriptionsEnabled(testDB)
+	if err != nil {
+		t.Fatalf("SubscriptionsEnabled: %v", err)
+	}
+	if !enabled {
+		t.Error("expected subscriptions to be enabled again after posting enabled=true")
+	}
+}
+
+// TestAdminSetSubscriptions_UnknownValueDisables pins the fail-safe reading of
+// the form: anything that isn't an explicit "true" closes signups, so a mangled
+// or missing field can never reopen them.
+func TestAdminSetSubscriptions_UnknownValueDisables(t *testing.T) {
+	requireDB(t)
+	cleanAll(t)
+	h := newAdminHandler()
+	token := getCSRFToken(t)
+
+	form := url.Values{}
+	form.Set("enabled", "yes-please")
+	form.Set("csrf_token", token)
+
+	req := httptest.NewRequest(http.MethodPost, "/admin/subscriptions", strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.AddCookie(&http.Cookie{Name: "csrf_token", Value: token})
+	rec := httptest.NewRecorder()
+
+	middleware.CSRF("test-secret")(http.HandlerFunc(h.SetSubscriptions)).ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("expected 303, got %d: %s", rec.Code, rec.Body.String())
+	}
+	enabled, err := db.SubscriptionsEnabled(testDB)
+	if err != nil {
+		t.Fatalf("SubscriptionsEnabled: %v", err)
+	}
+	if enabled {
+		t.Error("an unrecognized enabled value must not leave signups open")
+	}
+}

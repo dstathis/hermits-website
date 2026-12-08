@@ -76,6 +76,31 @@
         </section>
 
         <section class="admin-section">
+            <div class="section-header">
+                <h2>Subscriptions</h2>
+            </div>
+
+            {{if .SubscriptionsEnabled}}
+            <p>Public signups are <strong style="color:#4ecca3;">open</strong> — visitors can subscribe from the site.
+            </p>
+            <form method="POST" action="/admin/subscriptions">
+                {{$.CSRFField}}
+                <input type="hidden" name="enabled" value="false">
+                <button type="submit" class="btn btn-danger" onclick="return confirm('Pause new subscriptions? Visitors will be asked to try again later.')">Disable Subscriptions</button>
+            </form>
+            {{else}}
+            <p>Public signups are <strong style="color:#e8a838;">paused</strong>. The subscribe form is replaced with a
+                notice asking visitors to try again later. Existing subscribers, pending confirmations and event
+                notifications are unaffected.</p>
+            <form method="POST" action="/admin/subscriptions">
+                {{$.CSRFField}}
+                <input type="hidden" name="enabled" value="true">
+                <button type="submit" class="btn">Enable Subscriptions</button>
+            </form>
+            {{end}}
+        </section>
+
+        <section class="admin-section">
             <h2>Subscribers ({{len .Subscribers}})</h2>
 
             {{if .Subscribers}}

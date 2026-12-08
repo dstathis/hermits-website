@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"fmt"
 	"html/template"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -113,14 +114,20 @@ func (h *AdminHandler) Dashboard(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Internal server error", http.StatusInternalServerError)
 		return
 	}
+	subsEnabled, err := db.SubscriptionsEnabled(h.DB)
+	if err != nil {
+		http.Error(w, "Internal server error", http.StatusInternalServerError)
+		return
+	}
 
 	data := map[string]interface{}{
-		"Events":        events,
-		"Subscribers":   subs,
-		"AdminUsers":    users,
-		"CurrentUserID": r.Context().Value(middleware.UserIDKey),
-		"Flash":         r.URL.Query().Get("flash"),
-		"CSRFField":     middleware.CSRFTemplateField(r),
+		"Events":               events,
+		"Subscribers":          subs,
+		"AdminUsers":           users,
+		"SubscriptionsEnabled": subsEnabled,
+		"CurrentUserID":        r.Context().Value(middleware.UserIDKey),
+		"Flash":                r.URL.Query().Get("flash"),
+		"CSRFField":            middleware.CSRFTemplateField(r),
 	}
 
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -242,6 +249,32 @@ func (h *AdminHandler) NotifySubscribers(w http.ResponseWriter, r *http.Request)
 	}
 
 	http.Redirect(w, r, fmt.Sprintf("/admin?flash=Notified+%d+subscribers", len(subs)), http.StatusSeeOther)
+}
+
+// POST /admin/subscriptions
+//
+// The kill switch for public signups, for use when the subscribe form is being
+// spammed. Existing subscribers, pending confirmations and event notifications
+// are untouched; only POST /subscribe is refused.
+func (h *AdminHandler) SetSubscriptions(w http.ResponseWriter, r *http.Request) {
+	// The desired state is submitted explicitly rather than toggled from
+	// whatever the page happened to show, so a stale tab or a double-click
+	// can't flip signups back on by accident.
+	enabled := r.FormValue("enabled") == "true"
+
+	if err := db.SetSubscriptionsEnabled(h.DB, enabled); err != nil {
+		http.Error(w, "Failed to update the subscriptions setting", http.StatusInternalServerError)
+		return
+	}
+
+	currentUserID, _ := r.Context().Value(middleware.UserIDKey).(string)
+	slog.Info("subscriptions setting changed", "enabled", enabled, "user_id", currentUserID)
+
+	if enabled {
+		http.Redirect(w, r, "/admin?flash=Subscriptions+re-enabled", http.StatusSeeOther)
+		return
+	}
+	http.Redirect(w, r, "/admin?flash=Subscriptions+disabled", http.StatusSeeOther)
 }
 
 // POST /admin/subscribers/{id}/delete

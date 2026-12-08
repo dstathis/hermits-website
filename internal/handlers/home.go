@@ -33,6 +33,9 @@ func (h *HomeHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// "check your inbox" flash in the shared subscribe form partial.
 		"Success":           r.URL.Query().Get("subscribed") == "1",
 		"SubscribeReturnTo": "/",
+		// Replaces the form with the "paused" notice while an admin has
+		// signups switched off. See subscriptionsClosed.
+		"SubscriptionsClosed": subscriptionsClosed(h.DB),
 	}
 
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")

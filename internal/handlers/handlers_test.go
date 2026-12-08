@@ -71,6 +71,9 @@ func cleanAll(t *testing.T) {
 	cleanTable(t, "admin_users")
 	cleanTable(t, "subscribers")
 	cleanTable(t, "events")
+	// Back to the default (signups open) — a test that closes subscriptions
+	// would otherwise silently disable them for every test that follows.
+	cleanTable(t, "settings")
 }
 
 // templateDir returns the path to the templates directory.

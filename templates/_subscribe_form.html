@@ -1,6 +1,17 @@
 {{define "subscribe_form"}}
 <section class="subscribe-section" id="subscribe">
     <h2>Stay in the Loop</h2>
+    {{if .SubscriptionsClosed}}
+    {{/* An admin has signups switched off in the admin panel. Explain instead
+         of rendering a form whose every submission would be turned away.
+
+         The flag is "Closed" rather than "Open" on purpose: a page whose data
+         map forgets the key renders nil, which is false, so the form still
+         shows — the display default stays today's behaviour. POST /subscribe
+         reads the setting itself and is the authority on what gets accepted. */}}
+    <p class="flash flash-info">New subscriptions are temporarily paused. Please try again later — sorry for the
+        inconvenience!</p>
+    {{else}}
     <p>Subscribe to get notified about new events.</p>
     {{template "subscribe_result" .}}
     <form action="/subscribe" method="POST" class="subscribe-form">
@@ -20,6 +31,7 @@
         </div>
         <button type="submit" class="btn">Subscribe</button>
     </form>
+    {{end}}
     <div id="subscribe-result"></div>
 </section>
 {{end}}

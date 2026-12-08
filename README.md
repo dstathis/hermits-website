@@ -56,6 +56,7 @@ For production, generate secrets with `openssl rand -hex 32`.
 - **JSON API** — programmatic access with Bearer token auth
 - **CSRF protection** — double-submit cookie pattern on all browser forms
 - **Rate limiting** — per-IP limits on login, subscribe, and API routes (see [Reverse proxy & trust model](#reverse-proxy--trust-model))
+- **Subscription kill switch** — pause public signups from the admin panel when the form is being spammed (see [Anti-spam](#anti-spam))
 - **Signed sessions** — HMAC-SHA256 signed session cookies
 - **Caddy reverse proxy** — automatic HTTPS with Let's Encrypt in production
 - **Health check** — `GET /health` endpoint
@@ -108,6 +109,29 @@ served would surface a visible "Website" box whose contents are silently
 discarded. Honeypot trips are logged at `WARN` with the client IP and user agent
 and **no** submitted email, so autofill false positives are detectable without
 recording who tried to subscribe.
+
+#### Subscription kill switch
+
+When the honeypot and the rate limiter aren't enough, the **Subscriptions**
+section of the admin panel pauses public signups outright. While paused, the
+shared form partial renders an explanation asking visitors to try again later
+instead of the form, and `POST /subscribe` refuses to create rows regardless of
+what the page showed — so a stale tab, a cached page, or a bot posting directly
+is turned away too. Existing subscribers, pending confirmations, unsubscribe
+links and event notifications all keep working; only new signups stop.
+
+The state lives in the `settings` table (key `subscriptions_enabled`) rather
+than in process memory, so a restart or redeploy in the middle of a spam wave
+can't silently reopen signups. A missing key means signups are open, which is
+how every database that predates the switch behaves. It stays off until an
+admin turns it back on.
+
+`migrations/002_settings.sql` creates that table with `CREATE TABLE IF NOT
+EXISTS`, and the server applies the file on every boot via
+`db.ApplySchemaFile`. That is deliberate: Postgres runs
+`docker-entrypoint-initdb.d` only when the data directory is *empty*, so an
+already-deployed database would never see a migration added later. Schema
+changes handled this way ship with `make deploy` and must stay idempotent.
 
 ## JSON API
 

@@ -12,6 +12,7 @@ services:
       - "5433:5432"
     volumes:
       - ./migrations/001_init.sql:/docker-entrypoint-initdb.d/001_init.sql
+      - ./migrations/002_settings.sql:/docker-entrypoint-initdb.d/002_settings.sql
     healthcheck:
       test: [ "CMD-SHELL", "pg_isready -U hermits_test" ]
       interval: 2s
