@@ -83,6 +83,12 @@ sites. Deleting an event here does **not** delete the openswiss tournament.
 
 Format and entry fee have no openswiss equivalent and live on this site only.
 
+**Times.** openswiss has no timezone handling: its own form posts a naive
+`2006-01-02T15:04`, and its pages print `scheduled_at` back without converting.
+So the mirror sends the Athens wall clock the admin typed, labelled `Z` — the
+digits players read on openswiss then match the digits on this site. Sending a
+properly-offset instant instead made a 17:00 event display as 15:00 there.
+
 **Setting it up.**
 
 1. Register an account on the openswiss instance.

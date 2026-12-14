@@ -68,8 +68,9 @@ func TestCreate(t *testing.T) {
 	if got.body.Location != testTournament.Location {
 		t.Errorf("body location = %q, want %q", got.body.Location, testTournament.Location)
 	}
-	if got.body.ScheduledAt != "2027-03-14T16:00:00Z" {
-		t.Errorf("body scheduled_at = %q, want RFC3339 2027-03-14T16:00:00Z", got.body.ScheduledAt)
+	// 16:00 UTC is 18:00 in Athens, and 18:00 is what openswiss must display.
+	if got.body.ScheduledAt != "2027-03-14T18:00:00Z" {
+		t.Errorf("body scheduled_at = %q, want 2027-03-14T18:00:00Z", got.body.ScheduledAt)
 	}
 	// Without this, the registration link would land on a tournament that
 	// refuses signups.
@@ -161,6 +162,72 @@ func TestUpdateErrorStatus(t *testing.T) {
 
 	if err := c.Update(context.Background(), 42, testTournament); err == nil {
 		t.Fatal("Update: expected an error on 400")
+	}
+}
+
+// openswiss stores scheduled_at as a naive wall clock and renders it without
+// converting, so the digits we send are the digits players see. Sending a
+// correctly-offset instant made a 17:00 event read as 15:00 there.
+func TestScheduledAtIsSentAsTheAthensWallClock(t *testing.T) {
+	athens, err := time.LoadLocation("Europe/Athens")
+	if err != nil {
+		t.Skip("no tzdata on this machine")
+	}
+
+	cases := []struct {
+		name string
+		at   time.Time
+		want string
+	}{
+		{
+			// The reported bug: scheduled 17:00 on the site, shown as 15:00.
+			name: "winter, stated in Athens time",
+			at:   time.Date(2027, 1, 23, 17, 0, 0, 0, athens),
+			want: "2027-01-23T17:00:00Z",
+		},
+		{
+			// The same instant as it comes back out of Postgres, where the
+			// session timezone is UTC — the edit path's input.
+			name: "winter, same instant in UTC",
+			at:   time.Date(2027, 1, 23, 15, 0, 0, 0, time.UTC),
+			want: "2027-01-23T17:00:00Z",
+		},
+		{
+			// Athens is +03:00 in summer, so a fixed offset would be wrong
+			// half the year.
+			name: "summer, stated in Athens time",
+			at:   time.Date(2027, 7, 4, 16, 0, 0, 0, athens),
+			want: "2027-07-04T16:00:00Z",
+		},
+		{
+			name: "summer, same instant in UTC",
+			at:   time.Date(2027, 7, 4, 13, 0, 0, 0, time.UTC),
+			want: "2027-07-04T16:00:00Z",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c, got := fakeOpenswiss(t, http.StatusCreated, `{"id":42}`)
+			tour := testTournament
+			tour.ScheduledAt = tc.at
+			if _, err := c.Create(context.Background(), tour); err != nil {
+				t.Fatalf("Create: %v", err)
+			}
+			if got.body.ScheduledAt != tc.want {
+				t.Errorf("scheduled_at = %q, want %q", got.body.ScheduledAt, tc.want)
+			}
+
+			// The edit path has to agree, or re-saving an event would shift
+			// the time back.
+			c, got = fakeOpenswiss(t, http.StatusOK, `{"id":42}`)
+			if err := c.Update(context.Background(), 42, tour); err != nil {
+				t.Fatalf("Update: %v", err)
+			}
+			if got.body.ScheduledAt != tc.want {
+				t.Errorf("scheduled_at on update = %q, want %q", got.body.ScheduledAt, tc.want)
+			}
+		})
 	}
 }
 

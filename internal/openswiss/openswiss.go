@@ -77,6 +77,36 @@ const DefaultBaseURL = "https://openswiss.dev"
 // built from the same path that TournamentIDFromURL parses back.
 const tournamentsPath = "/tournaments"
 
+// clubLocation is the timezone every event on this site is scheduled in: the
+// admin form reads wall-clock times as Athens time and every page renders them
+// back the same way, so Athens is also the wall clock an openswiss tournament
+// has to show. UTC if the image somehow ships without tzdata — a two-hour
+// error beats a panic in the middle of saving an event.
+var clubLocation = func() *time.Location {
+	loc, err := time.LoadLocation("Europe/Athens")
+	if err != nil {
+		return time.UTC
+	}
+	return loc
+}()
+
+// wallClock renders an instant the way openswiss means scheduled_at.
+//
+// openswiss has no timezone handling: its own form posts a naive
+// "2006-01-02T15:04" that it parses as UTC, and every template prints
+// .ScheduledAt.Format(...) without converting, so whatever wall clock goes in
+// is the wall clock players see. Sending a correctly-offset instant therefore
+// *looks* wrong there — "17:00+02:00" comes back out of its database as 15:00
+// UTC and renders as "3:00 PM".
+//
+// So we send what its own form would: the Athens wall clock, labelled Z. The
+// instant is nominally wrong by the offset, and deliberately: matching the
+// digits players read is the point, and it round-trips through openswiss's own
+// edit form unchanged.
+func wallClock(t time.Time) string {
+	return t.In(clubLocation).Format("2006-01-02T15:04:05") + "Z"
+}
+
 func New(baseURL, apiKey string) *HTTPClient {
 	trimmed := strings.TrimRight(strings.TrimSpace(baseURL), "/")
 	if trimmed == "" {
@@ -115,7 +145,7 @@ func payload(t Tournament, status string) tournamentPayload {
 		Name:        t.Name,
 		Description: t.Description,
 		Location:    t.Location,
-		ScheduledAt: t.ScheduledAt.Format(time.RFC3339),
+		ScheduledAt: wallClock(t.ScheduledAt),
 		Status:      status,
 	}
 }
