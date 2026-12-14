@@ -21,6 +21,7 @@ import (
 	"github.com/derangedhermits/website/internal/mail"
 	"github.com/derangedhermits/website/internal/middleware"
 	"github.com/derangedhermits/website/internal/notify"
+	"github.com/derangedhermits/website/internal/openswiss"
 )
 
 func main() {
@@ -78,6 +79,12 @@ func main() {
 	adminEventFormTmpl := parseAdmin("admin_event_form.html")
 	adminInviteTmpl := parseAdmin("admin_invite.html")
 
+	openswissClient := openswiss.New(cfg.OpenswissBaseURL, cfg.OpenswissAPIKey)
+	if !openswissClient.Enabled() {
+		slog.Info("openswiss mirroring is disabled (no OPENSWISS_API_KEY); " +
+			"events will only carry a registration link if an admin provides one")
+	}
+
 	homeH := &handlers.HomeHandler{DB: database, Templates: homeTmpl}
 	eventsH := &handlers.EventsHandler{DB: database, Templates: eventsTmpl, DetailTemplate: eventDetailTmpl}
 	subH := &handlers.SubscribeHandler{DB: database, Templates: homeTmpl, BaseURL: cfg.BaseURL, Mailer: mailer}
@@ -91,8 +98,14 @@ func main() {
 		BaseURL:           cfg.BaseURL,
 		SessionSecret:     cfg.SessionSecret,
 		NotifyHour:        cfg.NotifyHour,
+		Openswiss:         openswissClient,
 	}
-	apiH := &handlers.APIHandler{DB: database, Mailer: mailer, BaseURL: cfg.BaseURL}
+	apiH := &handlers.APIHandler{
+		DB:        database,
+		Mailer:    mailer,
+		BaseURL:   cfg.BaseURL,
+		Openswiss: openswissClient,
+	}
 
 	// Scheduled event announcements. Unlike the rate limiter's cleanup
 	// goroutine, this one is stoppable and joined below — a sweep in flight

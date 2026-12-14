@@ -74,6 +74,24 @@
                     placeholder="e.g., 10€">
             </div>
 
+            <!-- On the edit form too, not just create: parseEventForm is shared, so a
+                 form that omitted these would blank the registration link on every
+                 edit and re-mirror events that were deliberately left off openswiss. -->
+            <div class="form-group">
+                <label for="registration_url">Registration URL</label>
+                <input type="url" id="registration_url" name="registration_url"
+                    value="{{.Event.RegistrationURL}}" class="input" placeholder="https://openswiss.dev/tournaments/...">
+                <p class="form-hint">Leave blank to create a matching tournament on openswiss.dev and use its link.
+                    An openswiss link — created here or pasted in — also receives later edits to the title,
+                    description, date and location.</p>
+            </div>
+
+            <div class="form-check">
+                <input type="checkbox" id="openswiss_skip" name="openswiss_skip" value="1" {{if
+                    .Event.OpenswissSkip}}checked{{end}}>
+                <label for="openswiss_skip">Don't create a tournament on openswiss</label>
+            </div>
+
             <div class="form-group">
                 <label for="description">Description</label>
                 <textarea id="description" name="description" rows="6" class="input">{{.Event.Description}}</textarea>

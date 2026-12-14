@@ -23,7 +23,15 @@
                     <span class="event-fee">🎟️ {{.EntryFee}}</span>
                 </div>
                 <p class="event-desc">{{.Description}}</p>
-                <span class="btn btn-sm">📥 Add to Calendar</span>
+                <div class="event-card-actions">
+                    <span class="btn btn-sm">📥 Add to Calendar</span>
+                    {{/* Last in the card on purpose: the whole card is wrapped in a
+                         link to the event page, and a browser ends that outer link
+                         where a nested one starts. Keeping this at the end means
+                         nothing above it loses its click target. */}}
+                    {{if .RegistrationURL}}<a href="{{.RegistrationURL}}" class="btn btn-sm" target="_blank"
+                        rel="noopener">🎫 Register</a>{{end}}
+                </div>
             </div>
         </a>
         {{end}}

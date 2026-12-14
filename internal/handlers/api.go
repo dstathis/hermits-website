@@ -12,12 +12,17 @@ import (
 
 	"github.com/derangedhermits/website/internal/db"
 	"github.com/derangedhermits/website/internal/notify"
+	"github.com/derangedhermits/website/internal/openswiss"
 )
 
 type APIHandler struct {
 	DB      *sql.DB
 	Mailer  notify.Sender
 	BaseURL string
+
+	// Openswiss mirrors new events onto openswiss.dev, exactly as the admin
+	// form does — see syncOpenswiss.
+	Openswiss openswiss.Client
 }
 
 type apiEvent struct {
@@ -29,8 +34,15 @@ type apiEvent struct {
 	Location    string `json:"location"`
 	LocationURL string `json:"location_url"`
 	EntryFee    string `json:"entry_fee"`
-	CreatedAt   string `json:"created_at,omitempty"`
-	UpdatedAt   string `json:"updated_at,omitempty"`
+
+	// RegistrationURL left empty on write asks for an openswiss tournament to
+	// be created and its URL returned here; OpenswissSkip opts out. An empty
+	// registration_url in a response means the mirror did not happen.
+	RegistrationURL string `json:"registration_url"`
+	OpenswissSkip   bool   `json:"openswiss_skip"`
+
+	CreatedAt string `json:"created_at,omitempty"`
+	UpdatedAt string `json:"updated_at,omitempty"`
 }
 
 type apiSubscriber struct {
@@ -90,6 +102,10 @@ func (h *APIHandler) CreateEvent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Advisory: a mirror failure leaves registration_url empty in the
+	// response, and the event is still created.
+	syncOpenswiss(r.Context(), h.Openswiss, event)
+
 	if err := db.CreateEvent(h.DB, event); err != nil {
 		jsonError(w, "Failed to create event", http.StatusInternalServerError)
 		return
@@ -120,6 +136,8 @@ func (h *APIHandler) UpdateEvent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	event.ID = id
+
+	syncOpenswiss(r.Context(), h.Openswiss, event)
 
 	if err := db.UpdateEvent(h.DB, event); err != nil {
 		jsonError(w, "Failed to update event", http.StatusInternalServerError)
@@ -189,8 +207,12 @@ func toAPIEvent(e *db.Event) apiEvent {
 		Location:    e.Location,
 		LocationURL: e.LocationURL,
 		EntryFee:    e.EntryFee,
-		CreatedAt:   e.CreatedAt.Format(time.RFC3339),
-		UpdatedAt:   e.UpdatedAt.Format(time.RFC3339),
+
+		RegistrationURL: e.RegistrationURL,
+		OpenswissSkip:   e.OpenswissSkip,
+
+		CreatedAt: e.CreatedAt.Format(time.RFC3339),
+		UpdatedAt: e.UpdatedAt.Format(time.RFC3339),
 	}
 }
 
@@ -211,6 +233,9 @@ func fromAPIEvent(a *apiEvent) (*db.Event, error) {
 		Location:    strings.TrimSpace(a.Location),
 		LocationURL: strings.TrimSpace(a.LocationURL),
 		EntryFee:    strings.TrimSpace(a.EntryFee),
+
+		RegistrationURL: strings.TrimSpace(a.RegistrationURL),
+		OpenswissSkip:   a.OpenswissSkip,
 	}, nil
 }
 

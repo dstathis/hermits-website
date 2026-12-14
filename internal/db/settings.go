@@ -42,6 +42,7 @@ var IdempotentMigrations = []string{
 	"002_settings.sql",
 	"003_event_notifications.sql",
 	"004_subscriber_confirmation.sql",
+	"005_event_registration.sql",
 }
 
 // ApplyIdempotentMigrations applies every file in IdempotentMigrations, resolved

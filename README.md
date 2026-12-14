@@ -45,6 +45,8 @@ cp .env.example .env
 | `SMTP_PASS` | SMTP password | |
 | `SMTP_FROM` | From address for emails | `noreply@derangedhermits.com` |
 | `NOTIFY_HOUR` | Hour (0-23, Europe/Athens) scheduled announcements go out | `11` |
+| `OPENSWISS_BASE_URL` | openswiss instance that mirrored tournaments are created on | `https://openswiss.dev` |
+| `OPENSWISS_API_KEY` | openswiss API key used to create them | (empty — mirroring disabled) |
 
 For production, generate secrets with `openssl rand -hex 32`.
 
@@ -53,6 +55,7 @@ For production, generate secrets with `openssl rand -hex 32`.
 - **Event management** — create, edit, delete events from the admin panel
 - **Email subscriptions** — double opt-in confirmation email flow, with confirmation re-sends and hard-delete unsubscribes (see [Unsubscribing](#unsubscribing))
 - **Scheduled event announcements** — each event opts in to an automatic email N days beforehand, with per-subscriber unsubscribe tokens (see [Scheduled event announcements](#scheduled-event-announcements))
+- **openswiss mirroring** — a new event creates a matching tournament on openswiss.dev and links to it for registration (see [openswiss mirroring](#openswiss-mirroring))
 - **iCal downloads** — add events to your calendar
 - **JSON API** — programmatic access with Bearer token auth
 - **CSRF protection** — double-submit cookie pattern on all browser forms
@@ -63,6 +66,52 @@ For production, generate secrets with `openssl rand -hex 32`.
 - **Health check** — `GET /health` endpoint
 - **Graceful shutdown** — drains connections on SIGTERM
 - **Structured logging** — JSON logs via `log/slog`
+
+## openswiss mirroring
+
+Tournaments are run on [openswiss](https://openswiss.dev), so each event here can
+point at an openswiss tournament that players register through.
+
+**What it does.** Saving an event whose **Registration URL** is empty creates a
+tournament on openswiss with the same title, description, date and location,
+opens its registration, and stores its public URL
+(`https://openswiss.dev/tournaments/<id>`) back on the event as the registration
+link. That link is shown on the home page, the events list, the event page, and
+in the announcement email. Editing the event afterwards pushes the same four
+fields to the openswiss tournament, so the description stays identical on both
+sites. Deleting an event here does **not** delete the openswiss tournament.
+
+Format and entry fee have no openswiss equivalent and live on this site only.
+
+**Setting it up.**
+
+1. Register an account on the openswiss instance.
+2. Have an openswiss site admin give that account the global **organizer** role
+   (`/admin/users` there). Creating tournaments is organizer-only, so a plain
+   player account gets `403 forbidden`.
+3. Create an API key for the account at `/account`, and set it as
+   `OPENSWISS_API_KEY`. The key's user becomes the admin of every tournament it
+   creates, which is what lets later edits sync.
+4. Self-hosting openswiss? Point `OPENSWISS_BASE_URL` at your instance, with no
+   trailing path — registration URLs are built as `<base>/tournaments/<id>`.
+
+With `OPENSWISS_API_KEY` empty, mirroring is off: events are saved with whatever
+registration link the admin typed in, and nothing is created anywhere.
+
+**Per-event control.** The event form has two fields for this:
+
+- **Registration URL** — fill it in to point somewhere else entirely (a form, a
+  Discord thread, an openswiss tournament that already exists) and no tournament
+  is created. A URL on the configured openswiss instance — pasted in or created
+  here — also receives later edits.
+- **Don't create a tournament on openswiss** — opts this event out completely.
+  It is stored on the event, so editing an event that deliberately has no
+  tournament does not create one later.
+
+**When openswiss is unreachable.** The event is always saved. A failed mirror
+just leaves the registration link empty, which the admin dashboard's
+**Registration** column shows as `⚠ none`, and the flash message says so. Saving
+the event again retries, so a key fixed or an outage over is one more save away.
 
 ## Scheduled event announcements
 
@@ -260,6 +309,12 @@ curl -X POST http://localhost/api/events \
   }'
 ```
 
+`POST`/`PUT /api/events` mirror to openswiss exactly as the admin form does:
+omit `registration_url` to have a tournament created and its link returned in
+the response, send one to use it as-is, or send `"openswiss_skip": true` to opt
+out. An empty `registration_url` in the response means the mirror did not
+happen.
+
 ## Testing
 
 ### Run all tests locally
@@ -308,6 +363,7 @@ internal/handlers/            — HTTP handlers (home, events, subscribe, admin,
 internal/mail/                — SMTP email sending
 internal/middleware/          — CSRF, rate limiting, auth, session signing
 internal/notify/              — Event announcement email + the scheduler that sends it
+internal/openswiss/           — REST client for mirroring events to openswiss.dev
 migrations/                   — SQL schema & migrations
 templates/                    — Go HTML templates
 static/                       — CSS, images

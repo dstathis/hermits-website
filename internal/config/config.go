@@ -22,11 +22,22 @@ type Config struct {
 	// NotifyHour is the hour of day, in Europe/Athens, at which scheduled event
 	// announcements go out.
 	NotifyHour int
+
+	// OpenswissBaseURL is the openswiss instance that mirrored tournaments are
+	// created on, and OpenswissAPIKey the key used to create them. An empty key
+	// disables mirroring: events are then saved with whatever registration link
+	// an admin typed in, and no tournament is created anywhere.
+	OpenswissBaseURL string
+	OpenswissAPIKey  string
 }
 
 // defaultNotifyHour is late enough to be a reasonable time to receive club mail
 // and is also the fallback for an out-of-range NOTIFY_HOUR.
 const defaultNotifyHour = 11
+
+// defaultOpenswissBaseURL is the public instance. Self-hosters override it with
+// OPENSWISS_BASE_URL.
+const defaultOpenswissBaseURL = "https://openswiss.dev"
 
 func Load() *Config {
 	port, _ := strconv.Atoi(getEnv("PORT", "8080"))
@@ -58,6 +69,9 @@ func Load() *Config {
 		SMTPFrom: getEnv("SMTP_FROM", "noreply@derangedhermits.com"),
 
 		NotifyHour: notifyHour,
+
+		OpenswissBaseURL: getEnv("OPENSWISS_BASE_URL", defaultOpenswissBaseURL),
+		OpenswissAPIKey:  getEnv("OPENSWISS_API_KEY", ""),
 	}
 }
 

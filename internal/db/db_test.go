@@ -113,6 +113,52 @@ func TestCreateAndGetEvent(t *testing.T) {
 	}
 }
 
+// The registration columns round-trip through every event query, including the
+// list used by the public pages — they are what renders the Register link.
+func TestEventRegistrationFieldsRoundTrip(t *testing.T) {
+	requireDB(t)
+	cleanTable(t, "events")
+
+	e := &Event{
+		Title:           "Mirrored",
+		Date:            time.Now().Add(24 * time.Hour),
+		RegistrationURL: "https://openswiss.dev/tournaments/42",
+		OpenswissSkip:   true,
+	}
+	if err := CreateEvent(testDB, e); err != nil {
+		t.Fatalf("CreateEvent: %v", err)
+	}
+
+	got, err := GetEventByID(testDB, e.ID)
+	if err != nil {
+		t.Fatalf("GetEventByID: %v", err)
+	}
+	if got.RegistrationURL != e.RegistrationURL || !got.OpenswissSkip {
+		t.Errorf("got url=%q skip=%v, want %q/true", got.RegistrationURL, got.OpenswissSkip, e.RegistrationURL)
+	}
+
+	upcoming, err := GetUpcomingEvents(testDB)
+	if err != nil {
+		t.Fatalf("GetUpcomingEvents: %v", err)
+	}
+	if len(upcoming) != 1 || upcoming[0].RegistrationURL != e.RegistrationURL {
+		t.Errorf("upcoming events lost the registration URL: %+v", upcoming)
+	}
+
+	e.RegistrationURL = ""
+	e.OpenswissSkip = false
+	if err := UpdateEvent(testDB, e); err != nil {
+		t.Fatalf("UpdateEvent: %v", err)
+	}
+	got, err = GetEventByID(testDB, e.ID)
+	if err != nil {
+		t.Fatalf("GetEventByID: %v", err)
+	}
+	if got.RegistrationURL != "" || got.OpenswissSkip {
+		t.Errorf("update did not clear the fields: url=%q skip=%v", got.RegistrationURL, got.OpenswissSkip)
+	}
+}
+
 func TestGetEventByID_NotFound(t *testing.T) {
 	requireDB(t)
 	got, err := GetEventByID(testDB, "00000000-0000-0000-0000-000000000000")

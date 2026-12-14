@@ -15,6 +15,12 @@ type Event struct {
 	LocationURL string
 	EntryFee    string
 
+	// RegistrationURL is where players sign up. Blank on save means "mirror
+	// this event onto openswiss and fill this in"; OpenswissSkip is the
+	// admin's opt-out from that. See migrations/005_event_registration.sql.
+	RegistrationURL string
+	OpenswissSkip   bool
+
 	// NotifyEnabled arms the scheduled announcement; NotifyDaysBefore is its
 	// lead time in days. NotifiedAt is the send ledger — invalid (NULL) until
 	// the announcement has gone out. See migrations/003_event_notifications.sql.
@@ -29,9 +35,10 @@ type Event struct {
 // eventColumns is the select list every event query shares, and scanEvent the
 // matching scan. One definition of each, because they have to stay in lockstep
 // with Event's field order and there are six queries that would otherwise each
-// spell out thirteen columns.
+// spell out fifteen columns.
 const eventColumns = `id, title, format, description, date, location, location_url,
-	entry_fee, notify_enabled, notify_days_before, notified_at, created_at, updated_at`
+	entry_fee, registration_url, openswiss_skip, notify_enabled, notify_days_before,
+	notified_at, created_at, updated_at`
 
 // rowScanner is satisfied by both *sql.Row and *sql.Rows, so single-row and
 // multi-row queries can share scanEvent.
@@ -41,8 +48,8 @@ type rowScanner interface {
 
 func scanEvent(s rowScanner, e *Event) error {
 	return s.Scan(&e.ID, &e.Title, &e.Format, &e.Description, &e.Date, &e.Location,
-		&e.LocationURL, &e.EntryFee, &e.NotifyEnabled, &e.NotifyDaysBefore,
-		&e.NotifiedAt, &e.CreatedAt, &e.UpdatedAt)
+		&e.LocationURL, &e.EntryFee, &e.RegistrationURL, &e.OpenswissSkip,
+		&e.NotifyEnabled, &e.NotifyDaysBefore, &e.NotifiedAt, &e.CreatedAt, &e.UpdatedAt)
 }
 
 func GetUpcomingEvents(d *sql.DB) ([]Event, error) {
@@ -124,11 +131,12 @@ func GetEventByID(d *sql.DB, id string) (*Event, error) {
 func CreateEvent(d *sql.DB, e *Event) error {
 	return d.QueryRow(`
 		INSERT INTO events (title, format, description, date, location, location_url,
-			entry_fee, notify_enabled, notify_days_before)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+			entry_fee, registration_url, openswiss_skip, notify_enabled, notify_days_before)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
 		RETURNING id, created_at, updated_at
 	`, e.Title, e.Format, e.Description, e.Date, e.Location, e.LocationURL, e.EntryFee,
-		e.NotifyEnabled, e.NotifyDaysBefore).Scan(&e.ID, &e.CreatedAt, &e.UpdatedAt)
+		e.RegistrationURL, e.OpenswissSkip, e.NotifyEnabled, e.NotifyDaysBefore,
+	).Scan(&e.ID, &e.CreatedAt, &e.UpdatedAt)
 }
 
 // UpdateEvent writes everything the admin form owns. It deliberately leaves
@@ -139,11 +147,12 @@ func UpdateEvent(d *sql.DB, e *Event) error {
 	_, err := d.Exec(`
 		UPDATE events
 		SET title = $2, format = $3, description = $4, date = $5, location = $6,
-			location_url = $7, entry_fee = $8, notify_enabled = $9,
-			notify_days_before = $10, updated_at = now()
+			location_url = $7, entry_fee = $8, registration_url = $9,
+			openswiss_skip = $10, notify_enabled = $11, notify_days_before = $12,
+			updated_at = now()
 		WHERE id = $1
 	`, e.ID, e.Title, e.Format, e.Description, e.Date, e.Location, e.LocationURL,
-		e.EntryFee, e.NotifyEnabled, e.NotifyDaysBefore)
+		e.EntryFee, e.RegistrationURL, e.OpenswissSkip, e.NotifyEnabled, e.NotifyDaysBefore)
 	return err
 }
 

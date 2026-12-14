@@ -16,6 +16,7 @@ import (
 	"github.com/derangedhermits/website/internal/db"
 	"github.com/derangedhermits/website/internal/middleware"
 	"github.com/derangedhermits/website/internal/notify"
+	"github.com/derangedhermits/website/internal/openswiss"
 )
 
 type AdminHandler struct {
@@ -27,6 +28,10 @@ type AdminHandler struct {
 	Mailer            notify.Sender
 	BaseURL           string
 	SessionSecret     string
+
+	// Openswiss mirrors new events onto openswiss.dev. Nil or disabled means
+	// events are saved with only the registration link the admin typed in.
+	Openswiss openswiss.Client
 
 	// NotifyHour is rendered in the event form's help text so the admin knows
 	// when an armed announcement will actually go out.
@@ -153,6 +158,13 @@ func (h *AdminHandler) NewEventForm(w http.ResponseWriter, r *http.Request) {
 		if src, err := db.GetEventByID(h.DB, copyID); err == nil && src != nil {
 			event = src
 			event.ID = "" // Clear ID so the form creates a new event
+
+			// Cleared for the same reason as the ID: a copy is a different
+			// event, so it must not inherit the original's registration link
+			// — it would send players to the wrong tournament, and editing the
+			// copy would overwrite the original's openswiss tournament. Blank
+			// means the copy gets a tournament of its own on save.
+			event.RegistrationURL = ""
 		}
 	}
 
@@ -191,11 +203,15 @@ func (h *AdminHandler) CreateEvent(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
+	// Before the insert, so the registration link it produces goes in with
+	// everything else. A failure here is reported but never blocks the event.
+	mirrorErr := syncOpenswiss(r.Context(), h.Openswiss, event)
+
 	if err := db.CreateEvent(h.DB, event); err != nil {
 		http.Error(w, "Failed to create event", http.StatusInternalServerError)
 		return
 	}
-	http.Redirect(w, r, "/admin?flash=Event+created", http.StatusSeeOther)
+	adminFlash(w, r, mirrorFlash("Event created", mirrorErr))
 }
 
 // POST /admin/events/{id}
@@ -207,11 +223,14 @@ func (h *AdminHandler) UpdateEvent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	event.ID = id
+
+	mirrorErr := syncOpenswiss(r.Context(), h.Openswiss, event)
+
 	if err := db.UpdateEvent(h.DB, event); err != nil {
 		http.Error(w, "Failed to update event", http.StatusInternalServerError)
 		return
 	}
-	http.Redirect(w, r, "/admin?flash=Event+updated", http.StatusSeeOther)
+	adminFlash(w, r, mirrorFlash("Event updated", mirrorErr))
 }
 
 // POST /admin/events/{id}/delete
@@ -491,6 +510,16 @@ func parseEventForm(r *http.Request) (*db.Event, error) {
 		return nil, fmt.Errorf("entry fee must be under 50 characters")
 	}
 
+	registrationURL := strings.TrimSpace(r.FormValue("registration_url"))
+	if len(registrationURL) > 500 {
+		return nil, fmt.Errorf("registration URL must be under 500 characters")
+	}
+
+	// Left blank, the form asks for an openswiss tournament to be created and
+	// its URL stored here; this box is how an admin says no. Like
+	// notify_enabled, an unchecked box submits nothing at all.
+	openswissSkip := r.FormValue("openswiss_skip") == "1"
+
 	description := strings.TrimSpace(r.FormValue("description"))
 	if len(description) > 5000 {
 		return nil, fmt.Errorf("description must be under 5000 characters")
@@ -529,6 +558,8 @@ func parseEventForm(r *http.Request) (*db.Event, error) {
 		Location:         location,
 		LocationURL:      locationURL,
 		EntryFee:         entryFee,
+		RegistrationURL:  registrationURL,
+		OpenswissSkip:    openswissSkip,
 		NotifyEnabled:    notifyEnabled,
 		NotifyDaysBefore: daysBefore,
 	}, nil

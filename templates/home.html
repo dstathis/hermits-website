@@ -59,7 +59,12 @@
                 <span class="event-fee">🎟️ {{.NextEvent.EntryFee}}</span>
             </div>
             <p class="event-desc">{{.NextEvent.Description}}</p>
-            <span class="btn btn-sm">📥 Add to Calendar</span>
+            <div class="event-card-actions">
+                <span class="btn btn-sm">📥 Add to Calendar</span>
+                {{/* Last in the card: see the note in events.html. */}}
+                {{if .NextEvent.RegistrationURL}}<a href="{{.NextEvent.RegistrationURL}}" class="btn btn-sm"
+                    target="_blank" rel="noopener">🎫 Register</a>{{end}}
+            </div>
         </div>
     </a>
 </section>

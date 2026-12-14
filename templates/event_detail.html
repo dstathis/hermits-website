@@ -22,6 +22,8 @@
     </div>
     {{end}}
     <div class="event-actions">
+        {{if .Event.RegistrationURL}}<a href="{{.Event.RegistrationURL}}" class="btn" target="_blank"
+            rel="noopener">🎫 Register</a>{{end}}
         <a href="/events/{{.Event.ID}}/ical" class="btn btn-sm">📥 Add to Calendar</a>
     </div>
 </section>

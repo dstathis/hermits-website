@@ -173,6 +173,41 @@ func TestRenderEventEmailCarriesUnsubscribeToken(t *testing.T) {
 	}
 }
 
+func TestRenderEventEmailCarriesRegistrationLink(t *testing.T) {
+	event := &db.Event{
+		Title:           "Legacy Night",
+		Date:            time.Date(2027, 3, 5, 16, 0, 0, 0, time.UTC),
+		RegistrationURL: "https://openswiss.dev/tournaments/42",
+	}
+	body := RenderEventEmail("https://derangedhermits.com", event, "tok123")
+
+	if !strings.Contains(body, event.RegistrationURL) || !strings.Contains(body, ">Register<") {
+		t.Errorf("rendered body is missing the register button: %s", body)
+	}
+
+	// No link, no button — rather than one pointing nowhere.
+	event.RegistrationURL = ""
+	if body := RenderEventEmail("https://derangedhermits.com", event, "tok123"); strings.Contains(body, ">Register<") {
+		t.Error("rendered a register button for an event with no registration link")
+	}
+}
+
+// Every interpolated field goes into hand-built HTML, so none of them may carry
+// markup through.
+func TestRenderEventEmailEscapesFields(t *testing.T) {
+	event := &db.Event{
+		Title:           `Legacy "Night"`,
+		Description:     "<script>alert(1)</script>",
+		Date:            time.Date(2027, 3, 5, 16, 0, 0, 0, time.UTC),
+		RegistrationURL: `https://openswiss.dev/tournaments/42"><script>`,
+	}
+	body := RenderEventEmail("https://derangedhermits.com", event, "tok123")
+
+	if strings.Contains(body, "<script>") {
+		t.Errorf("unescaped markup reached the email body: %s", body)
+	}
+}
+
 // --- scheduler ---
 
 // dueEvent creates an event whose announcement window has already passed: two

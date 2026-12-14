@@ -11,6 +11,7 @@ package notify
 import (
 	"database/sql"
 	"fmt"
+	"html"
 	"log/slog"
 	"time"
 
@@ -57,11 +58,26 @@ func Subscribers(database *sql.DB, mailer Sender, baseURL string, event *db.Even
 // RenderEventEmail builds the announcement body for one subscriber. The
 // unsubscribe link is per-subscriber, which is why the send loop mails
 // recipients one at a time rather than using a single bulk message.
+//
+// This is hand-built HTML rather than a template, so every interpolated field
+// is escaped here: all of them are admin-supplied, and two of them are URLs
+// that go straight into an href.
 func RenderEventEmail(baseURL string, event *db.Event, unsubscribeToken string) string {
-	loc := event.Location
+	loc := html.EscapeString(event.Location)
 	if event.LocationURL != "" {
-		loc = fmt.Sprintf(`<a href="%s">%s</a>`, event.LocationURL, event.Location)
+		loc = fmt.Sprintf(`<a href="%s">%s</a>`, html.EscapeString(event.LocationURL), loc)
 	}
+
+	// The register button is omitted entirely for an event with no
+	// registration link, rather than linking nowhere.
+	register := ""
+	if event.RegistrationURL != "" {
+		register = fmt.Sprintf(`
+			<p style="text-align:center;margin:32px 0;">
+				<a href="%s" style="background:#4ecca3;color:#1a1a2e;padding:12px 24px;border-radius:6px;text-decoration:none;font-weight:bold;">Register</a>
+			</p>`, html.EscapeString(event.RegistrationURL))
+	}
+
 	athens, _ := time.LoadLocation("Europe/Athens")
 	dateStr := event.Date.In(athens).Format("Monday, 2 January 2006 · 15:04")
 	return fmt.Sprintf(`
@@ -72,9 +88,12 @@ func RenderEventEmail(baseURL string, event *db.Event, unsubscribeToken string) 
 			<p><strong>Location:</strong> %s</p>
 			<p><strong>Entry:</strong> %s</p>
 			<p>%s</p>
+			%s
 			<hr style="border-color:#333;">
 			<p style="font-size:12px;color:#888;">You're receiving this because you subscribed to The Deranged Hermits event notifications.
 			<a href="%s/unsubscribe?token=%s" style="color:#4ecca3;">Unsubscribe</a></p>
 		</div>
-	`, event.Title, event.Format, dateStr, loc, event.EntryFee, event.Description, baseURL, unsubscribeToken)
+	`, html.EscapeString(event.Title), html.EscapeString(event.Format), dateStr, loc,
+		html.EscapeString(event.EntryFee), html.EscapeString(event.Description),
+		register, baseURL, unsubscribeToken)
 }

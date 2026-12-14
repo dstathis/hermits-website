@@ -35,6 +35,68 @@ func TestEventsList(t *testing.T) {
 	}
 }
 
+func TestEventsListShowsRegistrationLink(t *testing.T) {
+	requireDB(t)
+	cleanAll(t)
+	tmpl := parsePage("events.html")
+
+	const link = "https://openswiss.dev/tournaments/42"
+	db.CreateEvent(testDB, &db.Event{
+		Title: "Mirrored Event", Format: "Legacy", Date: futureDate(), RegistrationURL: link,
+	})
+
+	h := &EventsHandler{DB: testDB, Templates: tmpl}
+	req := httptest.NewRequest(http.MethodGet, "/events", nil)
+	rec := httptest.NewRecorder()
+	middleware.CSRF("test-secret")(http.HandlerFunc(h.List)).ServeHTTP(rec, req)
+
+	body := rec.Body.String()
+	if !strings.Contains(body, link) || !strings.Contains(body, "Register") {
+		t.Errorf("events list is missing the registration link: %s", body)
+	}
+}
+
+// An event with no registration link must not render an empty one.
+func TestEventsListOmitsMissingRegistrationLink(t *testing.T) {
+	requireDB(t)
+	cleanAll(t)
+	tmpl := parsePage("events.html")
+
+	db.CreateEvent(testDB, &db.Event{Title: "Unmirrored", Format: "Legacy", Date: futureDate()})
+
+	h := &EventsHandler{DB: testDB, Templates: tmpl}
+	req := httptest.NewRequest(http.MethodGet, "/events", nil)
+	rec := httptest.NewRecorder()
+	middleware.CSRF("test-secret")(http.HandlerFunc(h.List)).ServeHTTP(rec, req)
+
+	if strings.Contains(rec.Body.String(), "Register") {
+		t.Error("events list rendered a Register button for an event with no registration link")
+	}
+}
+
+func TestEventDetailShowsRegistrationLink(t *testing.T) {
+	requireDB(t)
+	cleanAll(t)
+	tmpl := parsePage("event_detail.html")
+
+	const link = "https://openswiss.dev/tournaments/42"
+	e := &db.Event{Title: "Mirrored Event", Format: "Legacy", Date: futureDate(), RegistrationURL: link}
+	db.CreateEvent(testDB, e)
+
+	h := &EventsHandler{DB: testDB, DetailTemplate: tmpl}
+	r := chi.NewRouter()
+	r.Get("/events/{id}", h.Detail)
+
+	req := httptest.NewRequest(http.MethodGet, "/events/"+e.ID, nil)
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+
+	body := rec.Body.String()
+	if !strings.Contains(body, link) || !strings.Contains(body, "Register") {
+		t.Errorf("event page is missing the registration link: %s", body)
+	}
+}
+
 func TestEventsICal(t *testing.T) {
 	requireDB(t)
 	cleanAll(t)

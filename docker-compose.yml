@@ -12,6 +12,7 @@ services:
       - ./migrations/002_settings.sql:/docker-entrypoint-initdb.d/002_settings.sql
       - ./migrations/003_event_notifications.sql:/docker-entrypoint-initdb.d/003_event_notifications.sql
       - ./migrations/004_subscriber_confirmation.sql:/docker-entrypoint-initdb.d/004_subscriber_confirmation.sql
+      - ./migrations/005_event_registration.sql:/docker-entrypoint-initdb.d/005_event_registration.sql
     healthcheck:
       test: [ "CMD-SHELL", "pg_isready -U hermits" ]
       interval: 5s
@@ -40,6 +41,8 @@ services:
       SMTP_PASS: ${SMTP_PASS:-}
       SMTP_FROM: ${SMTP_FROM:-noreply@derangedhermits.com}
       NOTIFY_HOUR: ${NOTIFY_HOUR:-11}
+      OPENSWISS_BASE_URL: ${OPENSWISS_BASE_URL:-https://openswiss.dev}
+      OPENSWISS_API_KEY: ${OPENSWISS_API_KEY:-}
     depends_on:
       db:
         condition: service_healthy
