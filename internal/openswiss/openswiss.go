@@ -48,7 +48,8 @@ type Client interface {
 
 // HTTPClient talks to a real openswiss instance.
 type HTTPClient struct {
-	// BaseURL is the instance root, without a trailing slash.
+	// BaseURL is the instance root, without a trailing slash. Build the client
+	// with New to have an empty one resolve to DefaultBaseURL.
 	BaseURL string
 
 	// APIKey is an openswiss API key (from its /account page). Its user needs
@@ -66,20 +67,32 @@ type HTTPClient struct {
 // indefinitely — it degrades to "saved without a registration link" instead.
 const requestTimeout = 10 * time.Second
 
+// DefaultBaseURL is the public instance, used whenever no base URL is
+// configured. Mirroring is switched on by the API key alone: an unset
+// OPENSWISS_BASE_URL is the ordinary case, not a reason to stay off.
+const DefaultBaseURL = "https://openswiss.dev"
+
 // tournamentsPath is both the API collection and, on the web side, the prefix
 // of the public tournament page. One constant because registration URLs are
 // built from the same path that TournamentIDFromURL parses back.
 const tournamentsPath = "/tournaments"
 
 func New(baseURL, apiKey string) *HTTPClient {
+	trimmed := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if trimmed == "" {
+		trimmed = DefaultBaseURL
+	}
 	return &HTTPClient{
-		BaseURL: strings.TrimRight(baseURL, "/"),
+		BaseURL: trimmed,
 		APIKey:  apiKey,
 	}
 }
 
+// Enabled turns on the key alone. The base URL always resolves to something
+// usable, so it is never the reason mirroring is off — if an admin sets a key,
+// events get mirrored.
 func (c *HTTPClient) Enabled() bool {
-	return c.APIKey != "" && c.BaseURL != ""
+	return c.APIKey != ""
 }
 
 // tournamentPayload is the request body. The fields match openswiss's

@@ -453,3 +453,101 @@ func TestCopyEventFormDropsRegistrationURL(t *testing.T) {
 		t.Error("the copy inherited the original's registration link")
 	}
 }
+
+// --- with mirroring switched off, the admin panel says nothing about openswiss ---
+
+// newEventFormBody renders the create form for a handler and returns its HTML.
+func newEventFormBody(t *testing.T, h *AdminHandler) string {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodGet, "/admin/events/new", nil)
+	rec := httptest.NewRecorder()
+	h.NewEventForm(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	return rec.Body.String()
+}
+
+func TestEventFormHidesOpenswissWhenNotConfigured(t *testing.T) {
+	requireDB(t)
+	cleanAll(t)
+
+	// No client at all, as when OPENSWISS_API_KEY is unset.
+	body := newEventFormBody(t, newAdminHandler())
+
+	if containsString(body, "openswiss") {
+		t.Error("the event form mentions openswiss with mirroring switched off")
+	}
+	// The registration field itself stays: an admin can still link anywhere.
+	if !containsString(body, `name="registration_url"`) {
+		t.Error("the registration URL field disappeared along with the openswiss controls")
+	}
+	if containsString(body, `name="openswiss_skip"`) {
+		t.Error("the opt-out checkbox is shown with nothing to opt out of")
+	}
+}
+
+func TestEventFormShowsOpenswissWhenConfigured(t *testing.T) {
+	requireDB(t)
+	cleanAll(t)
+
+	body := newEventFormBody(t, adminWithOpenswiss(newFakeOpenswiss()))
+
+	for _, want := range []string{`name="registration_url"`, `name="openswiss_skip"`, "openswiss"} {
+		if !containsString(body, want) {
+			t.Errorf("the event form is missing %q with mirroring configured", want)
+		}
+	}
+}
+
+// An event that opted out keeps its opt-out through an edit made while
+// mirroring is switched off, even though the checkbox is not rendered.
+func TestEditFormPreservesSkipWhileOpenswissIsOff(t *testing.T) {
+	requireDB(t)
+	cleanAll(t)
+	h := newAdminHandler()
+
+	e := &db.Event{Title: "Opted out", Format: "Legacy", Date: futureDate(), OpenswissSkip: true}
+	if err := db.CreateEvent(testDB, e); err != nil {
+		t.Fatalf("CreateEvent: %v", err)
+	}
+
+	r := chi.NewRouter()
+	r.Get("/admin/events/{id}/edit", h.EditEventForm)
+	req := httptest.NewRequest(http.MethodGet, "/admin/events/"+e.ID+"/edit", nil)
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+
+	body := rec.Body.String()
+	if containsString(body, "openswiss.dev") {
+		t.Error("the edit form advertises openswiss with mirroring switched off")
+	}
+	if !containsString(body, `name="openswiss_skip" value="1"`) {
+		t.Errorf("the stored opt-out is not carried through the form: %s", body)
+	}
+}
+
+func TestDashboardHidesMirrorWarningWhenOpenswissIsOff(t *testing.T) {
+	requireDB(t)
+	cleanAll(t)
+
+	if err := db.CreateEvent(testDB, &db.Event{
+		Title: "Unmirrored", Format: "Legacy", Date: futureDate(),
+	}); err != nil {
+		t.Fatalf("CreateEvent: %v", err)
+	}
+
+	// Off: a blank registration link is just blank, not a failure to flag.
+	rec := httptest.NewRecorder()
+	newAdminHandler().Dashboard(rec, httptest.NewRequest(http.MethodGet, "/admin", nil))
+	if containsString(rec.Body.String(), "⚠") {
+		t.Error("the dashboard warns about a missing tournament with mirroring switched off")
+	}
+
+	// On: the same event is a mirror that needs retrying.
+	rec = httptest.NewRecorder()
+	adminWithOpenswiss(newFakeOpenswiss()).Dashboard(rec, httptest.NewRequest(http.MethodGet, "/admin", nil))
+	if !containsString(rec.Body.String(), "⚠") {
+		t.Error("the dashboard does not flag an event with no openswiss tournament")
+	}
+}

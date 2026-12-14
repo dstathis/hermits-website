@@ -7,7 +7,7 @@ import (
 
 func TestLoad_Defaults(t *testing.T) {
 	// Clear any environment variables that could interfere
-	envVars := []string{"PORT", "DATABASE_URL", "SESSION_SECRET", "API_KEY", "BASE_URL", "SMTP_HOST", "SMTP_PORT", "SMTP_USER", "SMTP_PASS", "SMTP_FROM", "NOTIFY_HOUR"}
+	envVars := []string{"PORT", "DATABASE_URL", "SESSION_SECRET", "API_KEY", "BASE_URL", "SMTP_HOST", "SMTP_PORT", "SMTP_USER", "SMTP_PASS", "SMTP_FROM", "NOTIFY_HOUR", "OPENSWISS_API_KEY", "OPENSWISS_BASE_URL"}
 	saved := make(map[string]string)
 	for _, k := range envVars {
 		saved[k] = os.Getenv(k)
@@ -37,6 +37,29 @@ func TestLoad_Defaults(t *testing.T) {
 	}
 	if cfg.BaseURL != "http://localhost:8080" {
 		t.Errorf("expected default base URL, got %q", cfg.BaseURL)
+	}
+	if cfg.OpenswissAPIKey != "" {
+		t.Errorf("expected openswiss mirroring off by default, got key %q", cfg.OpenswissAPIKey)
+	}
+	// Left for openswiss.New to fill in, so "the default instance" has one
+	// definition rather than two that can drift.
+	if cfg.OpenswissBaseURL != "" {
+		t.Errorf("expected an empty openswiss base URL by default, got %q", cfg.OpenswissBaseURL)
+	}
+}
+
+// Mirroring is switched on by the key alone; the base URL is for self-hosters.
+func TestLoad_OpenswissKeyWithoutBaseURL(t *testing.T) {
+	os.Setenv("OPENSWISS_API_KEY", "os_key")
+	os.Unsetenv("OPENSWISS_BASE_URL")
+	defer os.Unsetenv("OPENSWISS_API_KEY")
+
+	cfg := Load()
+	if cfg.OpenswissAPIKey != "os_key" {
+		t.Errorf("OpenswissAPIKey = %q, want os_key", cfg.OpenswissAPIKey)
+	}
+	if cfg.OpenswissBaseURL != "" {
+		t.Errorf("OpenswissBaseURL = %q, want empty", cfg.OpenswissBaseURL)
 	}
 }
 

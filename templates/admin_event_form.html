@@ -80,17 +80,30 @@
             <div class="form-group">
                 <label for="registration_url">Registration URL</label>
                 <input type="url" id="registration_url" name="registration_url"
-                    value="{{.Event.RegistrationURL}}" class="input" placeholder="https://openswiss.dev/tournaments/...">
+                    value="{{.Event.RegistrationURL}}" class="input" placeholder="https://...">
+                {{if .OpenswissEnabled}}
                 <p class="form-hint">Leave blank to create a matching tournament on openswiss.dev and use its link.
                     An openswiss link — created here or pasted in — also receives later edits to the title,
                     description, date and location.</p>
+                {{else}}
+                <p class="form-hint">Shown as a Register link on the event.</p>
+                {{end}}
             </div>
 
+            {{/* With no OPENSWISS_API_KEY there is no mirror to opt out of, so the
+                 checkbox is left out rather than shown doing nothing. The stored
+                 value is preserved through the hidden field: parseEventForm reads
+                 the same name either way, and dropping it outright would clear the
+                 opt-out of every event edited while mirroring is switched off. */}}
+            {{if .OpenswissEnabled}}
             <div class="form-check">
                 <input type="checkbox" id="openswiss_skip" name="openswiss_skip" value="1" {{if
                     .Event.OpenswissSkip}}checked{{end}}>
                 <label for="openswiss_skip">Don't create a tournament on openswiss</label>
             </div>
+            {{else if .Event.OpenswissSkip}}
+            <input type="hidden" name="openswiss_skip" value="1">
+            {{end}}
 
             <div class="form-group">
                 <label for="description">Description</label>

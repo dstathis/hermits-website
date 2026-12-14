@@ -41,8 +41,10 @@ services:
       SMTP_PASS: ${SMTP_PASS:-}
       SMTP_FROM: ${SMTP_FROM:-noreply@derangedhermits.com}
       NOTIFY_HOUR: ${NOTIFY_HOUR:-11}
-      OPENSWISS_BASE_URL: ${OPENSWISS_BASE_URL:-https://openswiss.dev}
       OPENSWISS_API_KEY: ${OPENSWISS_API_KEY:-}
+      # Empty resolves to https://openswiss.dev inside the app, so the default
+      # instance is named in exactly one place.
+      OPENSWISS_BASE_URL: ${OPENSWISS_BASE_URL:-}
     depends_on:
       db:
         condition: service_healthy

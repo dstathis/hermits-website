@@ -90,6 +90,24 @@ func TestNewTrimsTrailingSlash(t *testing.T) {
 	}
 }
 
+// Not setting OPENSWISS_BASE_URL is the ordinary case: the public instance is
+// where club tournaments live, so only self-hosters configure one.
+func TestNewFallsBackToTheDefaultInstance(t *testing.T) {
+	for _, baseURL := range []string{"", "   ", "/"} {
+		c := New(baseURL, "os_key")
+		if c.BaseURL != DefaultBaseURL {
+			t.Errorf("New(%q).BaseURL = %q, want %q", baseURL, c.BaseURL, DefaultBaseURL)
+		}
+		// And the feature is on, because the key is what decides.
+		if !c.Enabled() {
+			t.Errorf("New(%q) with a key is disabled; the key alone should switch it on", baseURL)
+		}
+		if want := DefaultBaseURL + "/tournaments/42"; c.TournamentURL(42) != want {
+			t.Errorf("New(%q).TournamentURL(42) = %q, want %q", baseURL, c.TournamentURL(42), want)
+		}
+	}
+}
+
 func TestCreateErrorStatus(t *testing.T) {
 	c, _ := fakeOpenswiss(t, http.StatusForbidden, `{"error":"forbidden"}`)
 
@@ -154,7 +172,8 @@ func TestEnabled(t *testing.T) {
 	}{
 		{"configured", New("https://openswiss.dev", "os_key"), true},
 		{"no key", New("https://openswiss.dev", ""), false},
-		{"no base URL", New("", "os_key"), false},
+		{"no key, no base URL", New("", ""), false},
+		{"key only", New("", "os_key"), true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -184,7 +203,7 @@ func TestTournamentIDFromURL(t *testing.T) {
 		{"trailing path segment", base, "https://openswiss.dev/tournaments/42/manage", 0, false},
 		{"zero id", base, "https://openswiss.dev/tournaments/0", 0, false},
 		{"empty URL", base, "", 0, false},
-		{"mirroring not configured", "", "https://openswiss.dev/tournaments/42", 0, false},
+		{"no base URL to compare against", "", "https://openswiss.dev/tournaments/42", 0, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

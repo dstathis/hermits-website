@@ -62,14 +62,15 @@
                             {{else}}<span style="color:#888;">—</span>{{end}}
                         </td>
                         <td>
-                            {{/* A blank link with openswiss not switched off for this
-                                 event is how a failed mirror shows up: saving the event
-                                 again retries it. */}}
+                            {{/* A blank link with openswiss on and not switched off for
+                                 this event is how a failed mirror shows up: saving the
+                                 event again retries it. With mirroring off, a blank is
+                                 just a blank — there is nothing to retry. */}}
                             {{if .RegistrationURL}}<a href="{{.RegistrationURL}}" target="_blank"
                                 rel="noopener">🎫 link</a>
-                            {{else if .OpenswissSkip}}<span style="color:#888;">—</span>
-                            {{else}}<span style="color:#e8a838;" title="Saving this event again will retry">⚠
-                                none</span>{{end}}
+                            {{else if and $.OpenswissEnabled (not .OpenswissSkip)}}<span style="color:#e8a838;"
+                                title="Saving this event again will retry">⚠ none</span>
+                            {{else}}<span style="color:#888;">—</span>{{end}}
                         </td>
                         <td class="actions">
                             <a href="/admin/events/{{.ID}}/edit" class="btn btn-sm">Edit</a>

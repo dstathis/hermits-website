@@ -45,8 +45,8 @@ cp .env.example .env
 | `SMTP_PASS` | SMTP password | |
 | `SMTP_FROM` | From address for emails | `noreply@derangedhermits.com` |
 | `NOTIFY_HOUR` | Hour (0-23, Europe/Athens) scheduled announcements go out | `11` |
-| `OPENSWISS_BASE_URL` | openswiss instance that mirrored tournaments are created on | `https://openswiss.dev` |
-| `OPENSWISS_API_KEY` | openswiss API key used to create them | (empty — mirroring disabled) |
+| `OPENSWISS_API_KEY` | openswiss API key for mirroring events (see [openswiss mirroring](#openswiss-mirroring)) | (empty — mirroring disabled) |
+| `OPENSWISS_BASE_URL` | openswiss instance to create them on; only self-hosters set this | `https://openswiss.dev` |
 
 For production, generate secrets with `openssl rand -hex 32`.
 
@@ -94,9 +94,12 @@ Format and entry fee have no openswiss equivalent and live on this site only.
    creates, which is what lets later edits sync.
 4. Self-hosting openswiss? Point `OPENSWISS_BASE_URL` at your instance, with no
    trailing path — registration URLs are built as `<base>/tournaments/<id>`.
+   Otherwise leave it unset; it falls back to `https://openswiss.dev`.
 
-With `OPENSWISS_API_KEY` empty, mirroring is off: events are saved with whatever
-registration link the admin typed in, and nothing is created anywhere.
+`OPENSWISS_API_KEY` is the whole switch. Set it and events are mirrored; leave it
+empty and mirroring is off — events are then saved with whatever registration
+link the admin typed in, nothing is created anywhere, and the openswiss controls
+and warnings are left out of the admin panel entirely.
 
 **Per-event control.** The event form has two fields for this:
 

@@ -42,6 +42,14 @@ type AdminHandler struct {
 // fallback when the field arrives empty.
 const defaultNotifyDaysBefore = 7
 
+// openswissEnabled reports whether mirroring is configured. The admin pages ask
+// before rendering anything that mentions openswiss: with no key there is
+// nothing to opt out of and no mirror that could have failed, so the controls
+// and the "no tournament yet" warning would only be noise.
+func (h *AdminHandler) openswissEnabled() bool {
+	return h.Openswiss != nil && h.Openswiss.Enabled()
+}
+
 // GET /admin/login
 // GET /admin/login
 func (h *AdminHandler) LoginPage(w http.ResponseWriter, r *http.Request) {
@@ -140,6 +148,7 @@ func (h *AdminHandler) Dashboard(w http.ResponseWriter, r *http.Request) {
 		"Subscribers":          subs,
 		"AdminUsers":           users,
 		"SubscriptionsEnabled": subsEnabled,
+		"OpenswissEnabled":     h.openswissEnabled(),
 		"CurrentUserID":        r.Context().Value(middleware.UserIDKey),
 		"Flash":                r.URL.Query().Get("flash"),
 		"CSRFField":            middleware.CSRFTemplateField(r),
@@ -169,10 +178,11 @@ func (h *AdminHandler) NewEventForm(w http.ResponseWriter, r *http.Request) {
 	}
 
 	data := map[string]interface{}{
-		"Event":      event,
-		"IsNew":      true,
-		"NotifyHour": h.NotifyHour,
-		"CSRFField":  middleware.CSRFTemplateField(r),
+		"Event":            event,
+		"IsNew":            true,
+		"NotifyHour":       h.NotifyHour,
+		"OpenswissEnabled": h.openswissEnabled(),
+		"CSRFField":        middleware.CSRFTemplateField(r),
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	h.EventFormTemplate.Execute(w, data)
@@ -187,10 +197,11 @@ func (h *AdminHandler) EditEventForm(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	data := map[string]interface{}{
-		"Event":      event,
-		"IsNew":      false,
-		"NotifyHour": h.NotifyHour,
-		"CSRFField":  middleware.CSRFTemplateField(r),
+		"Event":            event,
+		"IsNew":            false,
+		"NotifyHour":       h.NotifyHour,
+		"OpenswissEnabled": h.openswissEnabled(),
+		"CSRFField":        middleware.CSRFTemplateField(r),
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	h.EventFormTemplate.Execute(w, data)
